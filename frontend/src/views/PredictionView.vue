@@ -188,7 +188,7 @@ onMounted(() => { loadSample(); loadBatches() })
             <div class="panel-header"><div><h2>预测与归因结果</h2><p>结果基于当前生效模型实时计算</p></div><RiskTag v-if="result" :level="result.risk_level" /></div>
             <div v-if="result" class="result-content">
               <div class="probability-result"><span>客户 {{ result.customer_id }} 的流失概率</span><strong>{{ formatPercent(result.probability, 2) }}</strong><el-progress :percentage="Number((result.probability * 100).toFixed(1))" :stroke-width="7" :show-text="false" :color="result.probability >= .7 ? '#d94b4b' : result.probability >= .4 ? '#d49b3e' : '#477dbb'" /><small>模型 {{ result.model_version }} · {{ formatDate(result.predicted_at) }}</small></div>
-              <div class="result-section-head"><h3>Top SHAP 特征瀑布图</h3><div class="legend"><span class="legend-item"><i class="legend-dot" style="background:#d94b4b" />推高</span><span class="legend-item"><i class="legend-dot" style="background:#367bc5" />降低</span></div></div>
+              <div class="result-section-head"><h3>Top {{ result.top_features.length }} SHAP 特征瀑布图</h3><div class="legend"><span class="legend-item"><i class="legend-dot" style="background:#d94b4b" />推高</span><span class="legend-item"><i class="legend-dot" style="background:#367bc5" />降低</span></div></div>
               <ShapWaterfall :features="result.top_features" :base-value="result.base_value" height="330px" />
               <div class="waterfall-note">从基线出发逐项累加 Top 特征贡献，虚线连接相邻累计位置；右侧为独立贡献数值。SHAP 值单位为对数几率（log-odds），解释对象为校准前的 XGBoost 输出，与最终流失概率同向，但不可直接相加还原为概率。</div>
               <section class="advice-box"><h3>建议挽留动作</h3><p>{{ result.advice }}</p></section>
@@ -242,8 +242,8 @@ onMounted(() => { loadSample(); loadBatches() })
 
 <style scoped>
 .prediction-tabs :deep(.el-tabs__header) { margin-bottom: 20px; }.prediction-tabs :deep(.el-tabs__item) { height: 42px; padding: 0 22px; }
-.prediction-layout { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(420px, .92fr); gap: 18px; align-items: start; }
-.result-panel { position: sticky; top: 84px; }
+.prediction-layout { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 18px; align-items: start; }
+.result-panel { display: flex; flex-direction: column; height: 100%; }
 .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 18px; }
 .field-grid :deep(.el-form-item) { margin-bottom: 17px; }.field-grid :deep(.el-form-item__label) { font-size: 11px; margin-bottom: 5px; line-height: 1.5; }
 .predict-actions { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 17px; border-top: 1px solid #edf0f2; }.predict-actions > span { color: #8a98a4; font-size: 10px; }.form-error { margin-bottom: 16px; }
@@ -251,9 +251,9 @@ onMounted(() => { loadSample(); loadBatches() })
 .result-section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 25px 0 2px; }.result-section-head h3, .advice-box h3 { margin: 0; color: #102a43; font-size: 13px; }
 .waterfall-note { color: #8a98a4; font-size: 10px; line-height: 1.6; margin-top: -4px; }
 .advice-box { margin-top: 20px; padding: 16px 17px; background: #f1f5f9; border-left: 3px solid #2563c7; border-radius: 0 6px 6px 0; }.advice-box p { margin: 8px 0 0; color: #405767; font-size: 12px; line-height: 1.8; }
-.result-empty { min-height: 570px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 40px; text-align: center; }.empty-symbol { width: 52px; height: 52px; display: grid; place-items: center; border: 1px solid #dce5ed; color: #6d8ba5; font-size: 22px; border-radius: 50%; }.result-empty h3 { color: #405767; font-size: 14px; margin: 18px 0 8px; }.result-empty p { max-width: 310px; color: #8a98a4; font-size: 12px; line-height: 1.8; margin: 0; }
-.batch-layout { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }.upload-button { width: 100%; margin-top: 18px; }.batch-error { margin-top: 14px; }.batch-progress { margin-top: 12px; }.batch-progress span { display: block; margin-top: 7px; color: #7a8a97; font-size: 11px; text-align: center; }.batch-kpis { display: grid; grid-template-columns: repeat(4, 1fr); padding: 17px 18px 0; }.batch-kpis > div { text-align: center; }.batch-kpis span { display: block; color: #7a8a97; font-size: 10px; }.batch-kpis strong { display: block; color: #102a43; font-size: 22px; margin-top: 5px; }.high-number { color: #c74646 !important; }.cleaning-report { margin: 0 18px 17px; color: #7a8a97; font-size: 10px; text-align: center; }
-@media (max-width: 1150px) { .prediction-layout { grid-template-columns: 1fr; }.result-panel { position: static; }.result-empty { min-height: 280px; } }
+.result-empty { flex: 1; min-height: 570px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 40px; text-align: center; }.empty-symbol { width: 52px; height: 52px; display: grid; place-items: center; border: 1px solid #dce5ed; color: #6d8ba5; font-size: 22px; border-radius: 50%; }.result-empty h3 { color: #405767; font-size: 14px; margin: 18px 0 8px; }.result-empty p { max-width: 310px; color: #8a98a4; font-size: 12px; line-height: 1.8; margin: 0; }
+.batch-layout { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }.upload-button { width: 100%; margin-top: 18px; }.batch-error { margin-top: 14px; }.batch-progress { margin-top: 12px; }.batch-progress span { display: block; margin-top: 7px; color: #66757f; font-size: 11px; text-align: center; }.batch-kpis { display: grid; grid-template-columns: repeat(4, 1fr); padding: 17px 18px 0; }.batch-kpis > div { text-align: center; }.batch-kpis span { display: block; color: #66757f; font-size: 10px; }.batch-kpis strong { display: block; color: #102a43; font-size: 22px; margin-top: 5px; }.high-number { color: #c74646 !important; }.cleaning-report { margin: 0 18px 17px; color: #66757f; font-size: 10px; text-align: center; }
+@media (max-width: 1150px) { .prediction-layout { grid-template-columns: 1fr; }.result-panel { height: auto; }.result-empty { min-height: 280px; } }
 @media (max-width: 760px) { .batch-layout { grid-template-columns: 1fr; } }
 @media (max-width: 540px) { .field-grid { grid-template-columns: 1fr; }.predict-actions { align-items: stretch; flex-direction: column; }.predict-actions .el-button { width: 100%; }.result-content { padding: 16px 10px; }.batch-kpis { padding-left: 8px; padding-right: 8px; } }
 </style>

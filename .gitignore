@@ -26,6 +26,9 @@ backups/
 .env.*
 *.local
 
+# Local visual companion artifacts
+.superpowers/
+
 # OS
 .DS_Store
 Thumbs.db

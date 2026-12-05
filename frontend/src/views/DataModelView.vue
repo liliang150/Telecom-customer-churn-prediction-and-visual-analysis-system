@@ -301,16 +301,16 @@ const sensitivityOption = computed(() => {
     xAxis: {
       type: 'category',
       name: '最大树深',
-      nameTextStyle: { color: '#7a8a97', fontSize: 10 },
+      nameTextStyle: { color: '#66757f', fontSize: 10 },
       data: items.map((item) => item.max_depth),
-      axisLabel: { color: '#7a8a97', fontSize: 10 },
+      axisLabel: { color: '#66757f', fontSize: 10 },
       axisLine: { lineStyle: { color: '#dfe5ea' } },
       axisTick: { show: false },
     },
     yAxis: {
       type: 'value',
       scale: true,
-      axisLabel: { color: '#7a8a97', fontSize: 10, formatter: (value) => Number(value).toFixed(3) },
+      axisLabel: { color: '#66757f', fontSize: 10, formatter: (value) => Number(value).toFixed(3) },
       splitLine: { lineStyle: { color: '#edf0f2' } },
     },
     series: [{ type: 'line', smooth: true, symbolSize: 7, data: items.map((item) => item.auc), lineStyle: { width: 2.5, color: '#2563c7' }, itemStyle: { color: '#2563c7' }, areaStyle: { color: 'rgba(37,99,199,.08)' } }],
@@ -332,7 +332,7 @@ const edaCorrelationOption = computed(() => {
         return `${item.feature}<br/>相关系数：${Number(item.correlation).toFixed(4)}`
       },
     },
-    xAxis: { type: 'value', axisLabel: { color: '#7a8a97', fontSize: 10 }, splitLine: { lineStyle: { color: '#edf0f2' } } },
+    xAxis: { type: 'value', axisLabel: { color: '#66757f', fontSize: 10 }, splitLine: { lineStyle: { color: '#edf0f2' } } },
     yAxis: { type: 'category', data: items.map((item) => item.feature), axisLabel: { color: '#405767', fontSize: 10, width: 180, overflow: 'truncate' }, axisLine: { show: false }, axisTick: { show: false } },
     series: [{ type: 'bar', barMaxWidth: 15, data: items.map((item) => ({ value: item.correlation, itemStyle: { color: item.correlation >= 0 ? '#d94b4b' : '#367bc5', borderRadius: [0, 3, 3, 0] } })) }],
   }
@@ -343,9 +343,9 @@ const edaHeatmapOption = computed(() => {
   return {
     tooltip: { position: 'top', formatter: (params) => `${names[params.value[1]]} × ${names[params.value[0]]}<br/>相关：${Number(params.value[2]).toFixed(4)}` },
     grid: { left: 120, right: 24, top: 16, bottom: 92 },
-    xAxis: { type: 'category', data: names, axisLabel: { color: '#7a8a97', fontSize: 9, rotate: 45, width: 120, overflow: 'truncate' }, axisLine: { show: false }, axisTick: { show: false } },
+    xAxis: { type: 'category', data: names, axisLabel: { color: '#66757f', fontSize: 9, rotate: 45, width: 120, overflow: 'truncate' }, axisLine: { show: false }, axisTick: { show: false } },
     yAxis: { type: 'category', data: names, axisLabel: { color: '#405767', fontSize: 9, width: 110, overflow: 'truncate' }, axisLine: { show: false }, axisTick: { show: false } },
-    visualMap: { min: -1, max: 1, calculable: true, orient: 'horizontal', left: 'center', bottom: 0, itemWidth: 10, itemHeight: 110, text: ['高', '低'], textStyle: { color: '#7a8a97', fontSize: 9 }, inRange: { color: ['#367bc5', '#f2f5f7', '#d94b4b'] } },
+    visualMap: { min: -1, max: 1, calculable: true, orient: 'horizontal', left: 'center', bottom: 0, itemWidth: 10, itemHeight: 110, text: ['高', '低'], textStyle: { color: '#66757f', fontSize: 9 }, inRange: { color: ['#367bc5', '#f2f5f7', '#d94b4b'] } },
     series: [{ type: 'heatmap', data: (matrix.matrix || []).flatMap((row, i) => row.map((value, j) => [j, i, value])), label: { show: false }, emphasis: { itemStyle: { shadowBlur: 6, shadowColor: 'rgba(0,0,0,.2)' } } }],
   }
 })
@@ -354,8 +354,8 @@ const edaBinOption = computed(() => {
   return {
     grid: { left: 50, right: 20, top: 22, bottom: 58 },
     tooltip: { trigger: 'axis', formatter: (params) => `${params[0].name}<br/>流失率：${formatPercent(params[0].value)}<br/>样本：${bins[params[0].dataIndex]?.count ?? '—'}` },
-    xAxis: { type: 'category', data: bins.map((item) => item.range), axisLabel: { color: '#7a8a97', fontSize: 9, rotate: 35, interval: 0, width: 90, overflow: 'truncate' }, axisLine: { lineStyle: { color: '#dfe5ea' } }, axisTick: { show: false } },
-    yAxis: { type: 'value', axisLabel: { color: '#7a8a97', fontSize: 10, formatter: (value) => `${Math.round(value * 100)}%` }, splitLine: { lineStyle: { color: '#edf0f2' } } },
+    xAxis: { type: 'category', data: bins.map((item) => item.range), axisLabel: { color: '#66757f', fontSize: 9, rotate: 35, interval: 0, width: 90, overflow: 'truncate' }, axisLine: { lineStyle: { color: '#dfe5ea' } }, axisTick: { show: false } },
+    yAxis: { type: 'value', axisLabel: { color: '#66757f', fontSize: 10, formatter: (value) => `${Math.round(value * 100)}%` }, splitLine: { lineStyle: { color: '#edf0f2' } } },
     series: [{ type: 'bar', barMaxWidth: 34, data: bins.map((item) => item.rate), itemStyle: { color: '#477dbb', borderRadius: [3, 3, 0, 0] } }],
   }
 })
@@ -371,7 +371,7 @@ const splitOption = computed(() => {
     return {
       grid: { left: 96, right: 58, top: 18, bottom: 28 },
       tooltip: { trigger: 'axis', formatter: (params) => `${params[0].name}<br/>${formatNumber(params[0].value)} 条记录` },
-      xAxis: { type: 'value', axisLabel: { color: '#7a8a97', fontSize: 10 }, splitLine: { lineStyle: { color: '#edf0f2' } } },
+      xAxis: { type: 'value', axisLabel: { color: '#66757f', fontSize: 10 }, splitLine: { lineStyle: { color: '#edf0f2' } } },
       yAxis: { type: 'category', data: ['train.csv'], axisLabel: { color: '#405767', fontSize: 12 }, axisLine: { show: false }, axisTick: { show: false } },
       series: [{ type: 'bar', barWidth: 28, data: [{ value: overview.value?.train_rows || 0, itemStyle: { color: '#2f659f' } }], itemStyle: { borderRadius: [0, 4, 4, 0] }, label: { show: true, position: 'right', color: '#536776', fontSize: 11, formatter: ({ value }) => `${formatNumber(value)} 行` } }],
     }
@@ -379,7 +379,7 @@ const splitOption = computed(() => {
   return {
     grid: { left: 76, right: 58, top: 18, bottom: 28 },
     tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: (params) => `${params[0].name}<br/>${formatNumber(params[0].value)} 条记录` },
-    xAxis: { type: 'value', axisLabel: { color: '#7a8a97', fontSize: 10 }, splitLine: { lineStyle: { color: '#edf0f2' } } },
+    xAxis: { type: 'value', axisLabel: { color: '#66757f', fontSize: 10 }, splitLine: { lineStyle: { color: '#edf0f2' } } },
     yAxis: { type: 'category', data: ['train.csv', 'test.csv'], axisLabel: { color: '#405767', fontSize: 12 }, axisLine: { show: false }, axisTick: { show: false } },
     series: [{ type: 'bar', barWidth: 28, data: [{ value: overview.value?.train_rows || 0, itemStyle: { color: '#2f659f' } }, { value: overview.value?.test_rows || 0, itemStyle: { color: '#9aafbf' } }], itemStyle: { borderRadius: [0, 4, 4, 0] }, label: { show: true, position: 'right', color: '#536776', fontSize: 11, formatter: ({ value }) => `${formatNumber(value)} 行` } }],
   }
@@ -405,8 +405,8 @@ function curveOption(key, xName, yName, diagonal = false) {
     grid: { left: 48, right: 24, top: 44, bottom: 46 },
     legend: { top: 4, right: 8, textStyle: { color: '#657786', fontSize: 10 } },
     tooltip: { trigger: 'axis', valueFormatter: (value) => formatNumber(value, 4) },
-    xAxis: { type: 'value', min: 0, max: 1, name: xName, nameLocation: 'middle', nameGap: 30, nameTextStyle: { color: '#657786', fontSize: 10 }, axisLabel: { color: '#7a8a97', fontSize: 10 }, splitLine: { lineStyle: { color: '#f0f2f4' } } },
-    yAxis: { type: 'value', min: 0, max: 1, name: yName, nameTextStyle: { color: '#657786', fontSize: 10 }, axisLabel: { color: '#7a8a97', fontSize: 10 }, splitLine: { lineStyle: { color: '#edf0f2' } } },
+    xAxis: { type: 'value', min: 0, max: 1, name: xName, nameLocation: 'middle', nameGap: 30, nameTextStyle: { color: '#657786', fontSize: 10 }, axisLabel: { color: '#66757f', fontSize: 10 }, splitLine: { lineStyle: { color: '#f0f2f4' } } },
+    yAxis: { type: 'value', min: 0, max: 1, name: yName, nameTextStyle: { color: '#657786', fontSize: 10 }, axisLabel: { color: '#66757f', fontSize: 10 }, splitLine: { lineStyle: { color: '#edf0f2' } } },
     series,
   }
 }
@@ -423,8 +423,8 @@ const thresholdOption = computed(() => {
     grid: { left: 52, right: 26, top: 44, bottom: 48 },
     legend: { top: 4, right: 8, textStyle: { color: '#657786', fontSize: 10 } },
     tooltip: { trigger: 'axis', valueFormatter: (value) => formatNumber(value, 3) },
-    xAxis: { type: 'value', min: 0, max: 1, name: '分类阈值', nameLocation: 'middle', nameGap: 30, nameTextStyle: { color: '#657786', fontSize: 10 }, axisLabel: { color: '#7a8a97', fontSize: 10 }, splitLine: { lineStyle: { color: '#f0f2f4' } } },
-    yAxis: { type: 'value', min: 0, max: 1, name: '指标值', nameTextStyle: { color: '#657786', fontSize: 10 }, axisLabel: { color: '#7a8a97', fontSize: 10 }, splitLine: { lineStyle: { color: '#edf0f2' } } },
+    xAxis: { type: 'value', min: 0, max: 1, name: '分类阈值', nameLocation: 'middle', nameGap: 30, nameTextStyle: { color: '#657786', fontSize: 10 }, axisLabel: { color: '#66757f', fontSize: 10 }, splitLine: { lineStyle: { color: '#f0f2f4' } } },
+    yAxis: { type: 'value', min: 0, max: 1, name: '指标值', nameTextStyle: { color: '#657786', fontSize: 10 }, axisLabel: { color: '#66757f', fontSize: 10 }, splitLine: { lineStyle: { color: '#edf0f2' } } },
     series: [
       {
         ...line('召回率', 'recall', '#d94b4b'),
@@ -645,9 +645,9 @@ const cvModels = computed(() => {
             </div>
           </section>
           <div class="chart-grid mt-18">
-            <section class="panel"><div class="panel-header"><div><h2>ROC 曲线</h2><p>比较不同阈值下的真正率与假阳性率</p></div></div><div class="panel-body"><EChart :option="rocOption" :loading="modelLoading" :empty="!metadata" height="340px" aria-label="XGBoost 与逻辑回归 ROC 曲线" /></div></section>
-            <section class="panel"><div class="panel-header"><div><h2>PR 曲线</h2><p>关注流失正类的精确率与召回率权衡</p></div></div><div class="panel-body"><EChart :option="prOption" :loading="modelLoading" :empty="!metadata" height="340px" aria-label="XGBoost 与逻辑回归 PR 曲线" /></div></section>
-            <section class="panel"><div class="panel-header"><div><h2>阈值与指标权衡</h2><p>在内部验证集上扫描分类阈值，虚线为当前生效模型所用阈值</p></div></div><div class="panel-body"><EChart :option="thresholdOption" :loading="thresholdLoading" :error="thresholdError" :empty="!thresholdCurve?.points?.length" height="340px" aria-label="分类阈值与召回率、精确率、F1 的权衡曲线" /></div><div v-if="thresholdCurve?.note" class="inline-note mt-18"><span>{{ thresholdCurve.note }}</span></div></section>
+            <section class="panel"><div class="panel-header"><div><h2>ROC 曲线</h2><p>比较不同阈值下的真正率与假阳性率</p></div></div><div class="panel-body"><EChart :option="rocOption" :loading="modelLoading" :empty="!metadata" height="320px" aria-label="XGBoost 与逻辑回归 ROC 曲线" /></div></section>
+            <section class="panel"><div class="panel-header"><div><h2>PR 曲线</h2><p>关注流失正类的精确率与召回率权衡</p></div></div><div class="panel-body"><EChart :option="prOption" :loading="modelLoading" :empty="!metadata" height="320px" aria-label="XGBoost 与逻辑回归 PR 曲线" /></div></section>
+            <section class="panel"><div class="panel-header"><div><h2>阈值与指标权衡</h2><p>在内部验证集上扫描分类阈值，虚线为当前生效模型所用阈值</p></div></div><div class="panel-body"><EChart :option="thresholdOption" :loading="thresholdLoading" :error="thresholdError" :empty="!thresholdCurve?.points?.length" height="320px" aria-label="分类阈值与召回率、精确率、F1 的权衡曲线" /></div><div v-if="thresholdCurve?.note" class="inline-note mt-18"><span>{{ thresholdCurve.note }}</span></div></section>
           </div>
           <section v-if="cvModels.length" class="panel mt-18">
             <div class="panel-header"><div><h2>固定配置交叉验证</h2><p>{{ cvModels[0].value.note }}；评分指标为 ROC-AUC</p></div><span class="model-chip">{{ cvModels[0].value.folds }} 折 · random_state=42</span></div>
@@ -675,15 +675,15 @@ const cvModels = computed(() => {
 .data-model-tabs :deep(.el-tabs__header) { margin-bottom: 20px; }.data-model-tabs :deep(.el-tabs__item) { height: 42px; padding: 0 22px; }
 .model-context { min-height: 94px; display: grid; grid-template-columns: 1.1fr 1.2fr 1fr auto; align-items: center; gap: 24px; padding: 18px 22px; background: #102a43; color: #fff; border-radius: 10px; }.model-context > div > span { display: block; color: #91a8bb; font-size: 10px; }.model-context > div > strong { display: block; font-size: 22px; margin-top: 6px; }.model-context > div > strong.context-value { font-size: 16px; font-weight: 550; }.model-context small { display: block; color: #91a8bb; font-size: 10px; margin-top: 5px; }.model-context :deep(.el-button) { background: transparent; border-color: #54718c; color: #d7e3ed; }
 .model-chip { padding: 4px 8px; background: #edf2f7; color: #536776; border-radius: 4px; font-size: 10px; }.metric-note { display: inline-block; color: #9aa6af; font-size: 10px; margin-left: 9px; }.metric-table strong { font-weight: 550; color: #405767; }.metric-value { font-variant-numeric: tabular-nums; color: #405767; }.primary-model { color: #2563c7; font-weight: 650; }
-.matrix-layout { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 50px; padding: 24px; }.matrix-block { max-width: 470px; width: 100%; margin: 0 auto; }.matrix-block h3 { margin: 0 0 16px; text-align: center; color: #102a43; font-size: 13px; }.matrix-axis, .matrix-row { display: grid; grid-template-columns: 92px 1fr 1fr; gap: 7px; align-items: stretch; }.matrix-axis { margin-bottom: 7px; }.matrix-axis span { display: grid; place-items: center; color: #7a8a97; font-size: 10px; }.matrix-row { margin-bottom: 7px; }.matrix-row label { display: flex; align-items: center; color: #7a8a97; font-size: 10px; }.matrix-cell { min-height: 76px; display: flex; align-items: center; justify-content: center; gap: 10px; border-radius: 6px; }.matrix-cell strong { font-size: 24px; font-weight: 600; }.matrix-cell span { font-size: 10px; opacity: .7; }.matrix-cell.correct { background: #e9f0f7; color: #2d5f8d; }.matrix-cell.error { background: #f8eeee; color: #ae5555; }
-.cv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; }.cv-block { padding: 22px 26px; }.cv-block + .cv-block { border-left: 1px solid #e2e7eb; }.cv-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 17px; }.cv-head h3 { margin: 0; color: #102a43; font-size: 13px; }.cv-head > strong { color: #2563c7; font-size: 18px; }.cv-head small { color: #7a8a97; font-size: 11px; font-weight: 400; }.fold-row { display: grid; grid-template-columns: 55px 1fr 55px; align-items: center; gap: 12px; margin-top: 12px; }.fold-row > span { color: #7a8a97; font-size: 10px; }.fold-row > strong { color: #536776; font-size: 11px; font-weight: 500; text-align: right; }
+.matrix-layout { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 50px; padding: 24px; }.matrix-block { max-width: 470px; width: 100%; margin: 0 auto; }.matrix-block h3 { margin: 0 0 16px; text-align: center; color: #102a43; font-size: 13px; }.matrix-axis, .matrix-row { display: grid; grid-template-columns: 92px 1fr 1fr; gap: 7px; align-items: stretch; }.matrix-axis { margin-bottom: 7px; }.matrix-axis span { display: grid; place-items: center; color: #66757f; font-size: 10px; }.matrix-row { margin-bottom: 7px; }.matrix-row label { display: flex; align-items: center; color: #66757f; font-size: 10px; }.matrix-cell { min-height: 76px; display: flex; align-items: center; justify-content: center; gap: 10px; border-radius: 6px; }.matrix-cell strong { font-size: 24px; font-weight: 600; }.matrix-cell span { font-size: 10px; opacity: .7; }.matrix-cell.correct { background: #e9f0f7; color: #2d5f8d; }.matrix-cell.error { background: #f8eeee; color: #ae5555; }
+.cv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; }.cv-block { padding: 22px 26px; }.cv-block + .cv-block { border-left: 1px solid #e2e7eb; }.cv-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 17px; }.cv-head h3 { margin: 0; color: #102a43; font-size: 13px; }.cv-head > strong { color: #2563c7; font-size: 18px; }.cv-head small { color: #66757f; font-size: 11px; font-weight: 400; }.fold-row { display: grid; grid-template-columns: 55px 1fr 55px; align-items: center; gap: 12px; margin-top: 12px; }.fold-row > span { color: #66757f; font-size: 10px; }.fold-row > strong { color: #536776; font-size: 11px; font-weight: 500; text-align: right; }
 .active-tag { margin-left: 9px; }
 .upload-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }.file-input { flex: 1; min-width: 260px; padding: 7px 10px; border: 1px solid #dce3e8; border-radius: 6px; color: #536776; background: #fff; font-size: 12px; }.staged-area { margin-top: 16px; }.staged-table { margin-top: 12px; }.staged-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
-.schema-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; padding: 12px 18px; border-bottom: 1px solid #e8edf0; background: #f7f9fa; }.schema-strip span { padding: 8px 10px; color: #587080; font-size: 11px; line-height: 1.6; }.schema-strip .issue, .issue-text { color: #b54949; font-weight: 600; }.drift-section { padding: 18px; border-top: 1px solid #e8edf0; }.drift-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 20px; margin-bottom: 12px; }.drift-heading h3 { margin: 0; color: #233e52; font-size: 13px; }.drift-heading span { color: #7a8a97; font-size: 10px; text-align: right; }
-.candidate-panel { margin-bottom: 18px; border: 1px solid #b8cce0; }.candidate-comparison { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 18px 22px; }.candidate-comparison > div { display: grid; grid-template-columns: 1fr; gap: 9px; }.candidate-comparison > div + div { padding-left: 22px; border-left: 1px solid #e5eaee; }.candidate-comparison span { margin-bottom: 3px; color: #7a8a97; font-size: 11px; }.candidate-comparison strong { color: #405767; font-size: 13px; font-weight: 550; }.candidate-comparison .candidate-values strong { color: #2563c7; }
+.schema-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; padding: 12px 18px; border-bottom: 1px solid #e8edf0; background: #f7f9fa; }.schema-strip span { padding: 8px 10px; color: #587080; font-size: 11px; line-height: 1.6; }.schema-strip .issue, .issue-text { color: #b54949; font-weight: 600; }.drift-section { padding: 18px; border-top: 1px solid #e8edf0; }.drift-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 20px; margin-bottom: 12px; }.drift-heading h3 { margin: 0; color: #233e52; font-size: 13px; }.drift-heading span { color: #66757f; font-size: 10px; text-align: right; }
+.candidate-panel { margin-bottom: 18px; border: 1px solid #b8cce0; }.candidate-comparison { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 18px 22px; }.candidate-comparison > div { display: grid; grid-template-columns: 1fr; gap: 9px; }.candidate-comparison > div + div { padding-left: 22px; border-left: 1px solid #e5eaee; }.candidate-comparison span { margin-bottom: 3px; color: #66757f; font-size: 11px; }.candidate-comparison strong { color: #405767; font-size: 13px; font-weight: 550; }.candidate-comparison .candidate-values strong { color: #2563c7; }
 .explain-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-bottom: 1px solid #e8edf0; }
 .explain-kpi { padding: 18px 22px; }.explain-kpi + .explain-kpi { border-left: 1px solid #e8edf0; }
-.explain-kpi span { display: block; color: #7a8a97; font-size: 11px; }.explain-kpi strong { display: block; margin-top: 7px; color: #102a43; font-size: 24px; font-variant-numeric: tabular-nums; }
+.explain-kpi span { display: block; color: #66757f; font-size: 11px; }.explain-kpi strong { display: block; margin-top: 7px; color: #102a43; font-size: 24px; font-variant-numeric: tabular-nums; }
 .explain-kpi small { display: block; margin-top: 6px; color: #8a98a4; font-size: 10px; line-height: 1.6; }
 .risk-group-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; padding: 20px 22px 6px; }
 .risk-group h3 { display: flex; align-items: baseline; justify-content: space-between; margin: 0 0 8px; color: #233e52; font-size: 13px; }
@@ -695,7 +695,7 @@ const cvModels = computed(() => {
 .panel-actions { display: flex; align-items: center; gap: 10px; }
 .model-card-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: #edf0f2; }
 .model-card-grid > div { padding: 16px 20px; background: #fff; }
-.model-card-grid span { display: block; color: #7a8a97; font-size: 11px; }
+.model-card-grid span { display: block; color: #66757f; font-size: 11px; }
 .model-card-grid p { margin: 8px 0 0; color: #405767; font-size: 12px; line-height: 1.75; }
 @media (max-width: 900px) { .model-card-grid { grid-template-columns: 1fr; } }
 .eda-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; padding: 16px 18px; }

@@ -391,7 +391,7 @@ class PredictionService:
         rows = []
         source_records = records(cleaned)
         for index, (probability, level, record) in enumerate(zip(probabilities, levels, source_records)):
-            order = np.argsort(-np.abs(values[index]))[:6]
+            order = np.argsort(-np.abs(values[index]))[:12]
             top_features = [
                 {
                     "feature": predictor.feature_columns[feature_index],

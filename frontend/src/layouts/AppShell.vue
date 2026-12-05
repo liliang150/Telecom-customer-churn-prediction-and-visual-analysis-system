@@ -52,6 +52,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="app-shell">
+    <a class="skip-link" href="#main-content">跳到主要内容</a>
     <button v-if="mobileOpen" class="nav-overlay" aria-label="关闭导航" @click="mobileOpen = false" />
     <aside class="sidebar" :class="{ 'mobile-open': mobileOpen }" aria-label="主导航">
       <div class="brand">
@@ -86,7 +87,7 @@ onBeforeUnmount(() => {
           <button class="logout-button" title="退出登录" aria-label="退出登录" @click="handleLogout"><el-icon :size="18"><SwitchButton /></el-icon></button>
         </div>
       </header>
-      <main class="content-area">
+      <main id="main-content" class="content-area" tabindex="-1">
         <router-view v-slot="{ Component }">
           <transition name="page-fade" mode="out-in">
             <keep-alive><component :is="Component" /></keep-alive>
@@ -99,6 +100,9 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .app-shell { min-height: 100vh; display: grid; grid-template-columns: 208px minmax(0, 1fr); }
+.skip-link { position: fixed; top: 10px; left: 10px; z-index: 100; padding: 10px 16px; border-radius: 8px; background: #102a43; color: #fff; font-size: 13px; transform: translateY(-160%); transition: transform 160ms ease; }
+.skip-link:focus-visible { transform: translateY(0); }
+.content-area:focus-visible { outline: 2px solid rgba(37, 99, 199, .34); outline-offset: -2px; }
 .sidebar { position: sticky; top: 0; height: 100vh; z-index: 40; display: flex; flex-direction: column; background: #102a43; color: #fff; }
 .brand { height: 74px; display: flex; align-items: center; gap: 11px; padding: 0 20px; border-bottom: 1px solid rgba(255,255,255,.09); }
 .brand-mark { width: 29px; height: 29px; display: flex; align-items: flex-end; justify-content: center; gap: 3px; padding: 6px; border: 1px solid rgba(255,255,255,.36); border-radius: 7px; }
@@ -108,10 +112,10 @@ onBeforeUnmount(() => {
 .brand small { display: block; margin-top: 3px; font-size: 8px; letter-spacing: .12em; color: #94a9bc; }
 .nav-caption { padding: 25px 21px 9px; color: #8299ad; font-size: 10px; letter-spacing: .14em; }
 .nav-list { display: grid; gap: 4px; padding: 0 11px; }
-.nav-item { height: 43px; padding: 0 12px; display: flex; align-items: center; gap: 12px; border-radius: 6px; color: #b6c6d4; font-size: 13px; position: relative; transition: background 180ms ease, color 180ms ease; }
-.nav-item:hover { background: rgba(255,255,255,.055); color: #fff; }
-.nav-item.active { background: #1c4467; color: #fff; }
-.nav-item.active::before { content: ""; position: absolute; left: -11px; top: 11px; bottom: 11px; width: 3px; border-radius: 0 2px 2px 0; background: #78aef5; }
+.nav-item { height: 43px; padding: 0 12px; display: flex; align-items: center; gap: 12px; border-radius: 8px; color: #b6c6d4; font-size: 13px; letter-spacing: .01em; position: relative; transition: background 180ms ease, color 180ms ease; }
+.nav-item:hover { background: rgba(255,255,255,.06); color: #fff; }
+.nav-item.active { background: linear-gradient(90deg, rgba(120,174,245,.16), rgba(120,174,245,.04)); color: #fff; }
+.nav-item.active::before { content: ""; position: absolute; left: -11px; top: 11px; bottom: 11px; width: 3px; border-radius: 0 3px 3px 0; background: #78aef5; }
 .sidebar-foot { margin: auto 15px 18px; padding: 15px 6px 0; border-top: 1px solid rgba(255,255,255,.1); display: flex; align-items: flex-start; gap: 9px; }
 .system-dot { margin-top: 5px; width: 7px; height: 7px; border-radius: 50%; background: #d7a64a; box-shadow: 0 0 0 3px rgba(215,166,74,.12); flex-shrink: 0; }
 .system-dot.ok { background: #73bda0; box-shadow: 0 0 0 3px rgba(115,189,160,.12); }

@@ -11,6 +11,8 @@ const props = defineProps({
   error: { type: String, default: '' },
 })
 
+const chartHeight = computed(() => ((props.features?.length || 0) > 8 ? '520px' : props.height))
+
 const option = computed(() => {
   const items = props.features || []
   let running = Number(props.baseValue ?? 0)
@@ -39,7 +41,7 @@ const option = computed(() => {
     },
     xAxis: {
       type: 'value', min: minValue - span * 0.08, max: labelX + span * 0.32,
-      axisLabel: { color: '#7a8a97', fontSize: 11, formatter: (value) => Number(value).toFixed(2) },
+      axisLabel: { color: '#66757f', fontSize: 11, formatter: (value) => Number(value).toFixed(2) },
       splitLine: { lineStyle: { color: '#edf0f2' } }, axisLine: { show: false }, axisTick: { show: false },
     },
     yAxis: {
@@ -77,5 +79,5 @@ const option = computed(() => {
 </script>
 
 <template>
-  <EChart :option="option" :height="height" :loading="loading" :error="error" :empty="!features.length" aria-label="单客户 SHAP 贡献瀑布图（单位为对数几率），右侧标注各特征正负贡献值" />
+  <EChart :option="option" :height="chartHeight" :loading="loading" :error="error" :empty="!features.length" aria-label="单客户 SHAP 贡献瀑布图（单位为对数几率），右侧标注各特征正负贡献值" />
 </template>

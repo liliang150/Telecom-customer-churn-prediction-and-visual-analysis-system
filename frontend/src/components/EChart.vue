@@ -1,6 +1,9 @@
 <script setup>
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts'
+import { CHART_THEME, registerChurnTheme } from '../utils/chartTheme'
+
+registerChurnTheme(echarts)
 
 const props = defineProps({
   option: { type: Object, required: true },
@@ -23,7 +26,7 @@ function render() {
     chart.clear()
     return
   }
-  chart.setOption({ ...props.option, animation: !reducedMotion, animationDuration: 200 }, true)
+  chart.setOption({ ...props.option, animation: !reducedMotion, animationDuration: 260, animationEasing: 'cubicOut' }, true)
 }
 
 function resize() {
@@ -33,7 +36,7 @@ function resize() {
 
 onMounted(async () => {
   await nextTick()
-  chart = echarts.init(container.value, null, { renderer: 'canvas' })
+  chart = echarts.init(container.value, CHART_THEME, { renderer: 'canvas' })
   observer = new ResizeObserver(resize)
   observer.observe(container.value)
   render()

@@ -11,3 +11,8 @@ defineProps({ title: String, description: String })
     <div v-if="$slots.actions" class="page-actions"><slot name="actions" /></div>
   </header>
 </template>
+
+<style scoped>
+h1 { text-wrap: balance; }
+p { text-wrap: pretty; }
+</style>

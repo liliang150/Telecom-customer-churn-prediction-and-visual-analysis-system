@@ -44,29 +44,34 @@ onBeforeUnmount(() => window.removeEventListener('prediction:updated', load))
     <PageHeader title="重点客户" description="筛选当前预测范围内的客户，按流失概率降序确定挽留优先级并查看个体归因。">
       <template #actions><el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button></template>
     </PageHeader>
-    <section class="filter-panel" aria-label="客户筛选">
-      <el-form label-position="top" @submit.prevent="applyFilters">
-        <div class="filter-grid">
-          <el-form-item label="风险等级"><el-select v-model="filters.risk_level" clearable placeholder="全部风险" style="width:100%"><el-option label="高风险" value="高风险" /><el-option label="中风险" value="中风险" /><el-option label="低风险" value="低风险" /></el-select></el-form-item>
-          <el-form-item label="地理区域"><el-select v-model="filters.region" clearable filterable placeholder="全部区域" style="width:100%"><el-option v-for="item in result.regions" :key="item.region" :label="`区域 ${item.region}（${item.total}）`" :value="item.region" /></el-select></el-form-item>
-          <el-form-item label="最低平均月费"><el-input-number v-model="filters.min_fee" :min="0" :precision="2" :controls="false" placeholder="不限金额" style="width:100%" /></el-form-item>
-          <el-form-item label="客户 ID"><el-input v-model="filters.customer_id" clearable placeholder="支持模糊查询" @keyup.enter="applyFilters" /></el-form-item>
-          <div class="filter-actions"><el-button native-type="button" @click="resetFilters">重置</el-button><el-button type="primary" native-type="submit" :icon="Search" :loading="loading">查询客户</el-button></div>
-        </div>
-      </el-form>
+    <section class="kpi-band customer-kpis" aria-label="客户范围统计" aria-live="polite">
+      <div class="kpi-item"><div class="kpi-label">当前范围</div><div class="kpi-value">{{ formatNumber(result.total) }}</div><div class="kpi-note">位客户</div></div>
+      <div class="kpi-item emphasis"><div class="kpi-label">高风险客户</div><div class="kpi-value">{{ formatNumber(result.distribution?.高风险) }}</div><div class="kpi-note">流失概率 ≥ 70%</div></div>
+      <div class="kpi-item"><div class="kpi-label">中风险客户</div><div class="kpi-value">{{ formatNumber(result.distribution?.中风险) }}</div><div class="kpi-note">流失概率 40% – 70%</div></div>
+      <div class="kpi-item"><div class="kpi-label">低风险客户</div><div class="kpi-value">{{ formatNumber(result.distribution?.低风险) }}</div><div class="kpi-note">流失概率低于 40%</div></div>
     </section>
-    <div class="risk-summary" aria-live="polite">
-      <span>当前范围 <strong>{{ formatNumber(result.total) }}</strong> 位匹配客户</span>
-      <div><span><i class="low" />低风险 {{ formatNumber(result.distribution?.低风险) }}</span><span><i class="medium" />中风险 {{ formatNumber(result.distribution?.中风险) }}</span><span><i class="high" />高风险 {{ formatNumber(result.distribution?.高风险) }}</span></div>
-    </div>
-    <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" class="error-alert" />
-    <section class="panel">
+    <section class="panel customers-panel">
+      <div class="panel-header">
+        <div><h2>客户名单</h2><p>筛选当前预测范围内的客户，按流失概率降序确定挽留优先级</p></div>
+      </div>
+      <div class="filter-body" aria-label="客户筛选">
+        <el-form label-position="top" @submit.prevent="applyFilters">
+          <div class="filter-grid">
+            <el-form-item label="风险等级"><el-select v-model="filters.risk_level" clearable placeholder="全部风险" style="width:100%"><el-option label="高风险" value="高风险" /><el-option label="中风险" value="中风险" /><el-option label="低风险" value="低风险" /></el-select></el-form-item>
+            <el-form-item label="地理区域"><el-select v-model="filters.region" clearable filterable placeholder="全部区域" style="width:100%"><el-option v-for="item in result.regions" :key="item.region" :label="`区域 ${item.region}（${item.total}）`" :value="item.region" /></el-select></el-form-item>
+            <el-form-item label="最低平均月费"><el-input-number v-model="filters.min_fee" :min="0" :precision="2" :controls="false" placeholder="不限金额" style="width:100%" /></el-form-item>
+            <el-form-item label="客户 ID"><el-input v-model="filters.customer_id" clearable placeholder="支持模糊查询" @keyup.enter="applyFilters" /></el-form-item>
+            <div class="filter-actions"><el-button native-type="button" @click="resetFilters">重置</el-button><el-button type="primary" native-type="submit" :icon="Search" :loading="loading">查询客户</el-button></div>
+          </div>
+        </el-form>
+      </div>
+      <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" class="error-alert" />
       <el-table class="data-table" :data="result.items" v-loading="loading" empty-text="没有符合条件的客户" row-key="customer_id">
         <el-table-column prop="customer_id" label="客户 ID" min-width="125" fixed="left" />
         <el-table-column label="流失概率（降序）" min-width="160"><template #default="{ row }"><div class="probability-cell"><strong>{{ formatPercent(row.probability, 2) }}</strong><el-progress :percentage="Math.round(row.probability * 100)" :show-text="false" :stroke-width="5" :color="row.probability >= .7 ? '#d94b4b' : row.probability >= .4 ? '#d49b3e' : '#6c94bd'" /></div></template></el-table-column>
         <el-table-column label="风险等级" width="100"><template #default="{ row }"><RiskTag :level="row.risk_level" /></template></el-table-column>
         <el-table-column prop="region" label="区域" width="90" />
-        <el-table-column label="平均月费" min-width="115"><template #default="{ row }">¥ {{ formatNumber(row.monthly_fee, 2) }}</template></el-table-column>
+        <el-table-column label="平均月费" min-width="115"><template #default="{ row }"><template v-if="row.monthly_fee >= 0">¥ {{ formatNumber(row.monthly_fee, 2) }}</template><template v-else>—</template></template></el-table-column>
         <el-table-column label="主要贡献特征" min-width="230"><template #default="{ row }"><span class="table-feature" :title="row.top_features?.map((item) => `${item.feature}：${featureValue(item.feature_value)}`).join('；')">{{ row.top_features?.[0]?.feature || '—' }}<template v-if="row.top_features?.[0]"> · {{ featureValue(row.top_features[0].feature_value) }}</template></span></template></el-table-column>
         <el-table-column prop="model_version" label="模型版本" min-width="160" show-overflow-tooltip />
         <el-table-column label="操作" width="100" fixed="right"><template #default="{ row }"><el-button link type="primary" @click="openShap(row)">SHAP 归因</el-button></template></el-table-column>
@@ -78,15 +83,18 @@ onBeforeUnmount(() => window.removeEventListener('prediction:updated', load))
 </template>
 
 <style scoped>
-.filter-panel { padding: 18px 20px 2px; background: #fffefb; border: 1px solid #e2e7eb; border-radius: 10px; }
+.customer-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.customer-kpis .emphasis .kpi-value { color: #bd4040; }
+.customer-kpis .kpi-item:nth-child(4)::before { display: block; }
+.filter-body { padding: 14px 20px 0; border-bottom: 1px solid var(--line-soft); }
 .filter-grid { display: grid; grid-template-columns: 1fr 1.2fr 1fr 1.2fr auto; gap: 14px; align-items: end; }
-.filter-grid :deep(.el-form-item) { margin-bottom: 16px; }.filter-grid :deep(.el-form-item__label) { font-size: 11px; line-height: 1.5; margin-bottom: 6px; }
+.filter-grid :deep(.el-form-item) { margin-bottom: 16px; }.filter-grid :deep(.el-form-item__label) { font-size: 12px; line-height: 1.5; margin-bottom: 6px; }
 .filter-actions { display: flex; gap: 8px; padding-bottom: 16px; }
-.risk-summary { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 3px 13px; color: #657786; font-size: 12px; }
-.risk-summary strong { color: #102a43; font-size: 15px; margin: 0 3px; }.risk-summary > div { display: flex; gap: 17px; }.risk-summary > div span { display: flex; align-items: center; gap: 6px; }.risk-summary i { width: 7px; height: 7px; border-radius: 50%; }.risk-summary .low { background: #8ba5b7; }.risk-summary .medium { background: #d49b3e; }.risk-summary .high { background: #d94b4b; }
-.error-alert { margin-bottom: 12px; }
+.error-alert { margin: 12px 20px 0; }
 .probability-cell { display: grid; grid-template-columns: 58px minmax(50px, 1fr); align-items: center; gap: 10px; }.probability-cell strong { font-weight: 600; color: #314b60; font-variant-numeric: tabular-nums; }
+@media (min-width: 901px) { .customer-kpis .kpi-item:nth-child(n+4) { border-top: 0; } }
 @media (max-width: 1250px) { .filter-grid { grid-template-columns: repeat(4, 1fr); }.filter-actions { grid-column: 4; justify-content: flex-end; } }
+@media (max-width: 900px) { .customer-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }.customer-kpis .kpi-item:nth-child(n+3) { border-top: 1px solid var(--line); }.customer-kpis .kpi-item:nth-child(odd)::before { display: none; } }
 @media (max-width: 850px) { .filter-grid { grid-template-columns: repeat(2, 1fr); }.filter-actions { grid-column: 2; } }
-@media (max-width: 540px) { .filter-grid { grid-template-columns: 1fr; gap: 0; }.filter-actions { grid-column: auto; justify-content: stretch; }.filter-actions .el-button { flex: 1; }.risk-summary { align-items: flex-start; flex-direction: column; }.risk-summary > div { gap: 10px; flex-wrap: wrap; } }
+@media (max-width: 540px) { .filter-grid { grid-template-columns: 1fr; gap: 0; }.filter-actions { grid-column: auto; justify-content: stretch; }.filter-actions .el-button { flex: 1; } }
 </style>

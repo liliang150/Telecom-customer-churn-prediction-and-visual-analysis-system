@@ -48,7 +48,7 @@ const globalOption = computed(() => {
   return {
     grid: { left: 178, right: 54, top: 16, bottom: 32 },
     tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: (params) => { const item = items[params[0].dataIndex]; return `${item.feature}<br/>平均 |SHAP|：${formatNumber(item.importance, 4)}` } },
-    xAxis: { type: 'value', name: '平均 |SHAP|', nameTextStyle: { color: '#7a8a97', fontSize: 10 }, axisLabel: { color: '#7a8a97', fontSize: 10 }, splitLine: { lineStyle: { color: '#edf0f2' } } },
+    xAxis: { type: 'value', name: '平均 |SHAP|', nameTextStyle: { color: '#66757f', fontSize: 10 }, axisLabel: { color: '#66757f', fontSize: 10 }, splitLine: { lineStyle: { color: '#edf0f2' } } },
     yAxis: { type: 'category', data: items.map((item) => item.feature), axisLabel: { color: '#405767', fontSize: 11, width: 164, overflow: 'truncate' }, axisLine: { show: false }, axisTick: { show: false } },
     series: [{ type: 'bar', data: items.map((item) => item.importance), barMaxWidth: 15, itemStyle: { color: '#477dbb', borderRadius: [0, 3, 3, 0] }, label: { show: true, position: 'right', color: '#657786', fontSize: 9, formatter: ({ value }) => formatNumber(value, 3) } }],
   }
@@ -61,7 +61,7 @@ const swarmOption = computed(() => {
     grid: { left: 178, right: 32, top: 28, bottom: 96 },
     tooltip: { trigger: 'item', formatter: ({ value }) => `${names[value[4]]}<br/>特征值：${featureValue(value[3])}<br/>SHAP（对数几率）：${Number(value[0]).toFixed(4)}` },
     visualMap: { min: 0, max: 1, dimension: 2, orient: 'horizontal', left: 'center', bottom: 3, itemWidth: 10, itemHeight: 100, text: ['特征值高', '特征值低'], calculable: false, textStyle: { color: '#657786', fontSize: 10 }, inRange: { color: ['#367bc5', '#c9d2d7', '#d94b4b'] } },
-    xAxis: { type: 'value', name: 'SHAP 值（对数几率，推高为正）', nameLocation: 'middle', nameGap: 31, nameTextStyle: { color: '#657786', fontSize: 11 }, axisLabel: { color: '#7a8a97', fontSize: 10 }, splitLine: { lineStyle: { color: '#edf0f2' } } },
+    xAxis: { type: 'value', name: 'SHAP 值（对数几率，推高为正）', nameLocation: 'middle', nameGap: 31, nameTextStyle: { color: '#657786', fontSize: 11 }, axisLabel: { color: '#66757f', fontSize: 10 }, splitLine: { lineStyle: { color: '#edf0f2' } } },
     yAxis: { type: 'value', min: -1, max: 12, interval: 1, axisLabel: { color: '#405767', fontSize: 11, width: 164, overflow: 'truncate', formatter: (value) => { const index = Number(value); return Number.isInteger(index) ? names[index] || '' : '' } }, axisLine: { show: false }, axisTick: { show: false }, splitLine: { show: true, lineStyle: { color: '#f1f3f4' } } },
     series: [{ type: 'scatter', data: points, symbolSize: 6, itemStyle: { opacity: .58 }, emphasis: { scale: 1.8, itemStyle: { opacity: 1 } }, markLine: { silent: true, symbol: 'none', lineStyle: { color: '#8b99a4', type: 'solid', width: 1 }, label: { show: false }, data: [{ xAxis: 0 }] } }],
   }
@@ -76,15 +76,15 @@ const dependencyOption = computed(() => {
       name: '特征取值',
       nameLocation: 'middle',
       nameGap: 30,
-      nameTextStyle: { color: '#7a8a97', fontSize: 10 },
-      axisLabel: { color: '#7a8a97', fontSize: 10 },
+      nameTextStyle: { color: '#66757f', fontSize: 10 },
+      axisLabel: { color: '#66757f', fontSize: 10 },
       splitLine: { lineStyle: { color: '#f0f2f4' } },
     },
     yAxis: {
       type: 'value',
       name: 'SHAP 贡献（对数几率）',
-      nameTextStyle: { color: '#7a8a97', fontSize: 10 },
-      axisLabel: { color: '#7a8a97', fontSize: 10 },
+      nameTextStyle: { color: '#66757f', fontSize: 10 },
+      axisLabel: { color: '#66757f', fontSize: 10 },
       splitLine: { lineStyle: { color: '#edf0f2' } },
     },
     series: [
@@ -110,14 +110,16 @@ const dependencyOption = computed(() => {
     <div class="inline-note explanation-note"><span><strong>读图说明：</strong>SHAP &gt; 0 表示该特征推高流失预测，SHAP &lt; 0 表示降低流失预测；全局重要性使用平均绝对 SHAP 值，蜂群图颜色按每个特征的 5%–95% 分位数独立归一化，悬浮提示显示原始值。</span></div>
     <el-result v-if="error && !data.global.length" icon="warning" title="模型解释不可用" :sub-title="error"><template #extra><el-button type="primary" @click="load">重新加载</el-button></template></el-result>
     <template v-else>
-      <section class="panel mt-18">
-        <div class="panel-header"><div><h2>全局特征重要性</h2><p>测试样本中各特征的平均绝对 SHAP 值，按影响力从高到低排列</p></div><span class="panel-badge">Top {{ data.global.length }}</span></div>
-        <div class="panel-body"><EChart :option="globalOption" :loading="loading" :empty="!data.global.length" height="570px" aria-label="全局 SHAP 特征重要性水平条形图" /></div>
-      </section>
-      <section class="panel mt-18">
-        <div class="panel-header"><div><h2>Top 12 特征蜂群图</h2><p>每个点代表一个客户样本；横向位置表示贡献方向与幅度，纵向轻微分散仅用于减少重叠</p></div><div class="legend"><span class="legend-item"><i class="legend-dot" style="background:#367bc5" />特征值低</span><span class="legend-item"><i class="legend-dot" style="background:#d94b4b" />特征值高</span></div></div>
-        <div class="panel-body"><EChart :option="swarmOption" :loading="loading" :empty="!data.swarm.length" height="570px" aria-label="Top 12 特征 SHAP 蜂群散点图" /></div>
-      </section>
+      <div class="feature-grid mt-18">
+        <section class="panel">
+          <div class="panel-header"><div><h2>全局特征重要性</h2><p>测试样本中各特征的平均绝对 SHAP 值，按影响力从高到低排列</p></div><span class="panel-badge">Top {{ data.global.length }}</span></div>
+          <div class="panel-body"><EChart :option="globalOption" :loading="loading" :empty="!data.global.length" height="520px" aria-label="全局 SHAP 特征重要性水平条形图" /></div>
+        </section>
+        <section class="panel">
+          <div class="panel-header"><div><h2>Top 12 特征蜂群图</h2><p>每个点代表一个客户样本；横向位置表示贡献方向与幅度，纵向轻微分散仅用于减少重叠</p></div><div class="legend"><span class="legend-item"><i class="legend-dot" style="background:#367bc5" />特征值低</span><span class="legend-item"><i class="legend-dot" style="background:#d94b4b" />特征值高</span></div></div>
+          <div class="panel-body"><EChart :option="swarmOption" :loading="loading" :empty="!data.swarm.length" height="520px" aria-label="Top 12 特征 SHAP 蜂群散点图" /></div>
+        </section>
+      </div>
       <section class="panel mt-18">
         <div class="panel-header"><div><h2>特征依赖分析</h2><p>观察单个特征取值变化如何影响 SHAP 贡献；红色推高流失，蓝色降低流失</p></div><el-select v-model="dependencyFeature" class="dependency-select" filterable placeholder="选择特征" :disabled="!dependency?.features?.length" @change="loadDependency"><el-option v-for="item in dependency?.features || []" :key="item" :label="item" :value="item" /></el-select></div>
         <div class="panel-body"><EChart :option="dependencyOption" :loading="dependencyLoading" :error="dependencyError" :empty="!dependency?.points?.length" height="380px" aria-label="特征取值与 SHAP 贡献的依赖散点图" /></div>
@@ -129,8 +131,10 @@ const dependencyOption = computed(() => {
 
 <style scoped>
 .explanation-note { border-left-color: #477dbb; }
+.feature-grid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 18px; align-items: start; }
 .panel-badge { color: #657786; background: #f0f3f6; border-radius: 4px; padding: 4px 8px; font-size: 10px; }
 .dependency-select { width: 260px; }
 .dependency-note { margin: 0 20px 18px; border-left-color: #477dbb; }
+@media (max-width: 1180px) { .feature-grid { grid-template-columns: 1fr; } }
 @media (max-width: 620px) { .dependency-select { width: 100%; } }
 </style>
