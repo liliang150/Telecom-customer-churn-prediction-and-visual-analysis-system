@@ -236,7 +236,8 @@ async function confirmDataUpload() {
   } catch (err) { ElMessage.error(getErrorMessage(err)) } finally { confirming.value = false }
 }
 async function restoreDataVersion(row) {
-  try { await ElMessageBox.confirm(`将恢复数据版本 ${row.version}，当前模型版本不受影响。`, '恢复数据版本', { confirmButtonText: '恢复', cancelButtonText: '取消', type: 'warning' }) } catch { return }
+  const name = row.kind === 'train' ? '训练数据' : '预测数据'
+  try { await ElMessageBox.confirm(`将恢复${name}版本 ${row.version}，仅替换对应的 ${row.kind === 'train' ? 'train.csv' : 'test.csv'}，当前模型版本不受影响。`, '恢复数据版本', { confirmButtonText: '恢复', cancelButtonText: '取消', type: 'warning' }) } catch { return }
   activatingData.value = row.version
   try {
     await dataApi.activate(row.version)
@@ -486,13 +487,13 @@ const cvModels = computed(() => {
             </div>
           </section>
           <section class="panel mt-18">
-            <div class="panel-header"><div><h2>数据版本</h2><p>每次确认替换保存当前训练数据快照，可恢复历史版本</p></div></div>
+            <div class="panel-header"><div><h2>数据版本</h2><p>训练数据与预测数据分别保存快照，可各自恢复；恢复只影响对应文件</p></div></div>
             <el-table class="data-table" :data="dataVersions" empty-text="暂无数据版本；确认一次数据替换后生成">
               <el-table-column prop="version" label="版本" min-width="190" class-name="mono"><template #default="{ row }"><span>{{ row.version }}</span><el-tag v-if="row.active" size="small" type="success" class="active-tag">当前数据</el-tag></template></el-table-column>
               <el-table-column label="创建时间" min-width="160"><template #default="{ row }">{{ formatDate(row.created_at) }}</template></el-table-column>
               <el-table-column label="更新对象" width="110"><template #default="{ row }">{{ row.kind === 'train' ? '训练数据' : '预测数据' }}</template></el-table-column>
-              <el-table-column label="训练数据行数" min-width="140"><template #default="{ row }">{{ formatNumber(row.train_rows) }}</template></el-table-column>
-              <el-table-column label="操作" width="100" fixed="right"><template #default="{ row }"><el-button v-if="!row.active" link type="primary" :loading="activatingData === row.version" @click="restoreDataVersion(row)">恢复</el-button><span v-else class="muted">正在使用</span></template></el-table-column>
+              <el-table-column label="数据行数" min-width="140"><template #default="{ row }">{{ formatNumber(row.row_count) }}</template></el-table-column>
+              <el-table-column label="操作" width="100" fixed="right"><template #default="{ row }"><el-button v-if="!row.active" link type="primary" :loading="activatingData === row.version" :disabled="row.restorable === false" @click="restoreDataVersion(row)">恢复</el-button><span v-else class="muted">正在使用</span></template></el-table-column>
             </el-table>
           </section>
           <section class="panel mt-18">

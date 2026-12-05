@@ -152,18 +152,30 @@ class DataService:
             raise FileNotFoundError("暂存文件不存在或已处理")
         return path
 
-    def active_version(self) -> str | None:
+    def _read_pointer(self) -> dict:
         if not self.version_pointer.is_file():
-            return None
+            return {}
         try:
-            return json.loads(self.version_pointer.read_text(encoding="utf-8"))["version"]
-        except (json.JSONDecodeError, KeyError, OSError):
-            return None
+            return json.loads(self.version_pointer.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return {}
 
-    def _set_active_version(self, version: str) -> None:
+    @staticmethod
+    def _pointer_key(kind: str) -> str:
+        return "version" if kind == "train" else "predict_version"
+
+    def active_version(self) -> str | None:
+        return self._read_pointer().get("version")
+
+    def active_predict_version(self) -> str | None:
+        return self._read_pointer().get("predict_version")
+
+    def _set_active_version(self, version: str, kind: str) -> None:
+        pointer = self._read_pointer()
+        pointer[self._pointer_key(kind)] = version
         self.versions_dir.mkdir(parents=True, exist_ok=True)
         temporary = self.versions_dir / "active.tmp"
-        temporary.write_text(json.dumps({"version": version}), encoding="utf-8")
+        temporary.write_text(json.dumps(pointer), encoding="utf-8")
         temporary.replace(self.version_pointer)
 
     @staticmethod
@@ -184,29 +196,35 @@ class DataService:
         version_dir = self.versions_dir / version
         version_dir.mkdir(parents=True, exist_ok=False)
         target = self.train_path if kind == "train" else self.test_path
-        cleaned.to_csv(version_dir / target.name, index=False)
+        snapshot = version_dir / target.name
+        cleaned.to_csv(snapshot, index=False)
+        row_count = int(len(cleaned))
         metadata = {
             "version": version,
             "created_at": datetime.now(timezone.utc).isoformat(),
             "kind": kind,
             "source_file": saved_name,
-            "train_rows": int(len(cleaned)) if kind == "train" else int(len(self.train())),
-            "train_hash": self._file_hash(version_dir / target.name),
+            "row_count": row_count,
+            "file_hash": self._file_hash(snapshot),
         }
         (version_dir / "metadata.json").write_text(
             json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8"
         )
-        self._copy_atomic(version_dir / target.name, target)
-        self._set_active_version(version)
+        self._copy_atomic(snapshot, target)
+        self._set_active_version(version, kind)
         staged.unlink()
         return {**metadata, "active": True}
 
     def versions(self) -> list[dict]:
-        active = self.active_version()
+        pointer = self._read_pointer()
         items = []
         for path in self.versions_dir.glob("d*/metadata.json"):
             metadata = json.loads(path.read_text(encoding="utf-8"))
-            metadata["active"] = metadata["version"] == active
+            kind = metadata.get("kind", "train")
+            metadata["kind"] = kind
+            metadata.setdefault("row_count", metadata.get("train_rows"))
+            metadata["active"] = metadata["version"] == pointer.get(self._pointer_key(kind))
+            metadata["restorable"] = (path.parent / ("train.csv" if kind == "train" else "test.csv")).is_file()
             items.append(metadata)
         items.sort(key=lambda item: item["created_at"], reverse=True)
         return items
@@ -216,16 +234,17 @@ class DataService:
             raise ValueError("数据版本无效")
         version_dir = self.versions_dir / version
         metadata_path = version_dir / "metadata.json"
-        if not metadata_path.is_file() or not (version_dir / "train.csv").is_file():
+        if not metadata_path.is_file():
             raise FileNotFoundError(f"数据版本不存在：{version}")
-        self._copy_atomic(version_dir / "train.csv", self.train_path)
-        # 旧版本可能还保存了 test.csv，兼容恢复；新版本不保存也不恢复
-        legacy_test = version_dir / "test.csv"
-        if legacy_test.is_file():
-            self._copy_atomic(legacy_test, self.test_path)
-        self._set_active_version(version)
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-        return {**metadata, "active": True}
+        kind = metadata.get("kind", "train")
+        snapshot = version_dir / ("train.csv" if kind == "train" else "test.csv")
+        if not snapshot.is_file():
+            raise FileNotFoundError(f"数据版本不存在：{version}")
+        target = self.train_path if kind == "train" else self.test_path
+        self._copy_atomic(snapshot, target)
+        self._set_active_version(version, kind)
+        return {**metadata, "kind": kind, "active": True}
 
 
 class TrainingAlreadyRunningError(RuntimeError):

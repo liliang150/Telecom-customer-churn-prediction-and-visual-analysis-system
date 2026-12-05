@@ -29,6 +29,28 @@ def test_prepare_features_excludes_identifier_and_adds_business_features(sample_
     assert np.isfinite(matrix.to_numpy(dtype=float)).all()
 
 
+def test_prepare_features_converts_sentinel_to_missing(sample_frame):
+    frame = sample_frame.copy()
+    frame.loc[0, "平均月费用"] = -1
+    frame.loc[1, "当月费用与前三个月平均值的百分比变化"] = -1
+
+    matrix = prepare_features(frame)
+
+    assert np.isnan(matrix.loc[0, "平均月费用"])
+    assert matrix.loc[1, "monthly_fee_change_rate"] == -0.01
+
+
+def test_prepare_features_treats_negative_amounts_as_missing(sample_frame):
+    frame = sample_frame.copy()
+    frame.loc[0, "平均月费用"] = -3
+    frame.loc[1, "平均月费用"] = 120.0
+
+    matrix = prepare_features(frame)
+
+    assert np.isnan(matrix.loc[0, "平均月费用"])
+    assert matrix.loc[1, "平均月费用"] == 120.0
+
+
 def test_quality_report_profiles_missing_unique_numeric_and_anomalies(sample_frame):
     train = sample_frame.head(20).copy()
     train.loc[0, "平均月费用"] = np.nan

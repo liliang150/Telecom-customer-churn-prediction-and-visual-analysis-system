@@ -26,7 +26,7 @@ onMounted(load)
 
 <template>
   <div class="workspace-page">
-    <PageHeader title="系统信息" description="展示系统运行时环境、当前模型与数据版本、依赖版本和接口清单。">
+    <PageHeader title="系统信息" description="展示系统运行时环境、当前模型与数据版本、依赖版本和功能模块。">
       <template #actions><el-button :icon="Refresh" :loading="loading" @click="load">刷新信息</el-button></template>
     </PageHeader>
     <el-result v-if="error && !info" icon="warning" title="系统信息不可用" :sub-title="error">
@@ -52,15 +52,6 @@ onMounted(load)
           <el-table-column prop="description" label="说明" />
         </el-table>
       </section>
-      <section class="panel mt-18">
-        <div class="panel-header"><div><h2>接口清单</h2><p>由运行中的应用动态读取，共 {{ info?.routes?.length || 0 }} 个 API 接口</p></div></div>
-        <el-table class="data-table" :data="info?.routes || []" max-height="480">
-          <el-table-column prop="tag" label="分组" width="120" />
-          <el-table-column label="方法" width="110"><template #default="{ row }"><span class="method">{{ row.methods.join(' / ') }}</span></template></el-table-column>
-          <el-table-column prop="path" label="路径" min-width="260" class-name="mono" />
-          <el-table-column prop="name" label="处理函数" min-width="190" show-overflow-tooltip />
-        </el-table>
-      </section>
     </template>
   </div>
 </template>
@@ -75,7 +66,6 @@ onMounted(load)
 .dependency-grid > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 14px 20px; background: #fff; }
 .dependency-grid span { color: #657786; font-size: 12px; }.dependency-grid strong { color: #233e52; font-size: 13px; }
 .panel-badge { color: #657786; background: #f0f3f6; border-radius: 4px; padding: 4px 8px; font-size: 10px; }
-.method { color: #2563c7; font-size: 11px; font-weight: 600; }
 @media (max-width: 1000px) { .info-grid, .dependency-grid { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 640px) { .info-grid, .dependency-grid { grid-template-columns: 1fr; } }
 </style>

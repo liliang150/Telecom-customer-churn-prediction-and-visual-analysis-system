@@ -14,6 +14,35 @@ ENGINEERED_FEATURES = {
     "avg_call_minutes_3m": "过去三个月的平均每月使用分钟数",
 }
 
+# 数据集中以下字段用 -1 表示“未知/无记录”，属于哨兵值而非真实取值，建模前需转成缺失
+SENTINEL_VALUE = -1.0
+SENTINEL_MISSING_COLUMNS = frozenset(
+    {
+        "预计收入",
+        "家庭成人人数",
+        "是否翻新机",
+        "是否双频",
+        "婚姻状况",
+        "信用卡指示器",
+        "手机网络功能",
+        "信息库匹配",
+        "当前手机价格",
+        "过去六个月的平均月费用",
+        "过去六个月的平均每月使用分钟数",
+        "过去六个月的平均每月通话次数",
+        "每月平均使用分钟数",
+        "平均超额使用分钟数",
+        "平均超额费用",
+        "平均语音费用",
+        "数据超载的平均费用",
+        "平均漫游呼叫数",
+        "平均月费用",
+    }
+)
+
+# 天数与费用在业务上不可能为负，负值属于数据异常，建模前按缺失处理
+NEGATIVE_INVALID_COLUMNS = frozenset({"当前设备使用天数", "平均月费用"})
+
 
 def clean_dataframe(frame: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     data = frame.copy()
@@ -139,6 +168,17 @@ def prepare_features(frame: pd.DataFrame) -> pd.DataFrame:
     for column in features.columns:
         features[column] = pd.to_numeric(features[column], errors="coerce")
     features = features.replace([float("inf"), float("-inf")], pd.NA)
+
+    sentinel_columns = [column for column in features.columns if column in SENTINEL_MISSING_COLUMNS]
+    if sentinel_columns:
+        features[sentinel_columns] = features[sentinel_columns].mask(
+            features[sentinel_columns] == SENTINEL_VALUE
+        )
+
+    # 天数与费用不可能为负，负值属于数据异常，按缺失处理
+    negative_columns = [column for column in features.columns if column in NEGATIVE_INVALID_COLUMNS]
+    if negative_columns:
+        features[negative_columns] = features[negative_columns].mask(features[negative_columns] < 0)
 
     for target, source in ENGINEERED_FEATURES.items():
         if source in data.columns:

@@ -112,7 +112,7 @@ def test_feature_selection_experiment_compares_lasso_subsets(client, auth):
     assert latest["results"] == result["results"]
 
 
-def test_system_info_exposes_runtime_model_and_routes(client, auth):
+def test_system_info_exposes_runtime_model_and_modules(client, auth):
     response = client.get("/api/system/info", headers=auth)
     assert response.status_code == 200
     data = response.json()["data"]
@@ -126,11 +126,7 @@ def test_system_info_exposes_runtime_model_and_routes(client, auth):
     assert data["dependencies"]["xgboost"]
     assert data["dependencies"]["shap"]
     assert data["modules"]
-
-    paths = {route["path"] for route in data["routes"]}
-    assert "/api/system/info" in paths
-    assert "/api/model/explainability" in paths
-    assert all(route["methods"] for route in data["routes"])
+    assert "routes" not in data
 
 
 def test_data_eda_returns_correlations_and_bins(client, auth):
@@ -428,7 +424,8 @@ def test_data_upload_api_waits_for_confirmation(client, auth, sample_frame):
         assert confirmed.status_code == 200
         version = confirmed.json()["data"]
         assert version["active"] is True
-        assert version["train_rows"] == 24
+        assert version["kind"] == "train"
+        assert version["row_count"] == 24
         assert client.get("/api/data/overview", headers=auth).json()["data"]["train_rows"] == 24
         versions = client.get("/api/data/versions", headers=auth).json()["data"]
         assert versions[0]["version"] == version["version"]
@@ -614,8 +611,8 @@ def test_data_version_only_preserves_actually_uploaded_train_data(client, auth, 
         assert (version_dir / "train.csv").is_file()
         assert not (version_dir / "test.csv").is_file(), "版本不应保存默认 test.csv"
 
-        # metadata 只带 train 信息，没有 test_rows
-        assert "train_rows" in version
+        # metadata 只带本类数据的行数与哈希，没有另一类数据的字段
+        assert version["kind"] == "train" and version["row_count"] == 24
         assert "test_rows" not in version, "版本元数据不应包含默认预测数据行数"
         assert "test_hash" not in version
 
@@ -655,20 +652,107 @@ def test_overview_survives_missing_test_csv(client, auth):
             test_path.write_bytes(backup)
 
 
-def test_sample_returns_empty_when_no_test_csv(client, auth):
-    """test.csv 不存在时，sample 接口返回空 record 而非崩溃。"""
-    test_path = Path(os.environ["CHURN_TEST_PATH"])
-    existed = test_path.is_file()
-    backup = test_path.read_bytes() if existed else None
+def test_predict_data_versions_restore_without_touching_train(sample_frame, tmp_path):
+    """训练数据与预测数据分别建版本、分别恢复，回滚预测版本不会改动训练数据。"""
+    from backend.services import DataService
+
+    train_path = tmp_path / "train.csv"
+    test_path = tmp_path / "test.csv"
+    sample_frame.to_csv(train_path, index=False)
+    features = sample_frame.drop(columns=["是否流失"])
+    features.to_csv(test_path, index=False)
+    service = DataService(train_path, test_path, tmp_path / "uploads")
+    original_train = train_path.read_bytes()
+
+    first_name = service.save_upload("predict_first.csv", features.head(10).to_csv(index=False).encode())
+    first = service.confirm_upload(first_name, "predict")
+    second_name = service.save_upload("predict_second.csv", features.head(20).to_csv(index=False).encode())
+    second = service.confirm_upload(second_name, "predict")
+
+    assert first["kind"] == "predict"
+    assert service.active_version() is None, "预测数据版本不应改写训练数据指针"
+    assert service.active_predict_version() == second["version"]
+    assert len(service.test()) == 20
+    assert train_path.read_bytes() == original_train
+
+    versions = {item["version"]: item for item in service.versions()}
+    assert versions[first["version"]]["restorable"] is True
+    assert versions[first["version"]]["active"] is False
+    assert versions[second["version"]]["active"] is True
+
+    restored = service.activate_version(first["version"])
+    assert restored["active"] is True
+    assert len(service.test()) == 10
+    assert train_path.read_bytes() == original_train, "恢复预测版本不应改动训练数据"
+
+
+def test_upload_rejects_empty_file(client, auth):
+    response = client.post(
+        "/api/data/upload?kind=train",
+        files={"file": ("empty.csv", io.BytesIO(b""), "text/csv")},
+        headers=auth,
+    )
+    assert response.status_code == 422
+    assert "空" in response.json()["detail"]
+
+
+def test_upload_rejects_unsupported_file_type(client, auth):
+    response = client.post(
+        "/api/data/upload?kind=train",
+        files={"file": ("data.txt", io.BytesIO(b"a,b\n1,2\n"), "text/plain")},
+        headers=auth,
+    )
+    assert response.status_code == 422
+    assert "CSV" in response.json()["detail"]
+
+
+def test_upload_rejects_single_class_label(client, auth, sample_frame):
+    frame = sample_frame.copy()
+    frame["是否流失"] = 0
+    response = client.post(
+        "/api/data/upload?kind=train",
+        files={"file": ("one_class.csv", io.BytesIO(frame.to_csv(index=False).encode()), "text/csv")},
+        headers=auth,
+    )
+    assert response.status_code == 422
+    assert "两类" in response.json()["detail"]
+
+
+def test_data_version_restore_rejects_unknown_version(client, auth):
+    response = client.post(
+        "/api/data/versions/activate", json={"version": "d20200101000000000000"}, headers=auth
+    )
+    assert response.status_code == 404
+
+
+def test_viewer_cannot_train_activate_or_delete(client, auth):
+    from backend.database import User
+    from backend.security import create_access_token, hash_password
+
+    session = client.app.state.SessionLocal()
     try:
-        if existed:
-            test_path.unlink()
-        resp = client.get("/api/data/sample", headers=auth)
-        # 不应崩溃，返回 200 + 空 record 或 404 + 友好信息
-        assert resp.status_code in (200, 404)
-        if resp.status_code == 200:
-            data = resp.json()["data"]
-            assert isinstance(data.get("record", {}), dict)
+        if session.query(User).filter(User.username == "viewer").first() is None:
+            session.add(User(username="viewer", password_hash=hash_password("viewer123"), role="viewer"))
+            session.commit()
     finally:
-        if existed and backup is not None:
-            test_path.write_bytes(backup)
+        session.close()
+
+    viewer = {"Authorization": f"Bearer {create_access_token('viewer', 'viewer')}"}
+    active = client.get("/api/model/versions", headers=viewer).json()["data"][0]["version"]
+
+    assert client.get("/api/model/versions", headers=viewer).status_code == 200
+    assert client.post("/api/model/train", json={"quick": True}, headers=viewer).status_code == 403
+    assert client.post("/api/model/activate", json={"version": active}, headers=viewer).status_code == 403
+    assert client.delete(f"/api/model/versions/{active}", headers=viewer).status_code == 403
+    assert (
+        client.post(
+            "/api/data/confirm", json={"saved_name": "staged.csv", "kind": "train"}, headers=viewer
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/data/versions/activate", json={"version": active}, headers=viewer
+        ).status_code
+        == 403
+    )

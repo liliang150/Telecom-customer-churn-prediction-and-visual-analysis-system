@@ -16,7 +16,7 @@ MODULES = [
     {"name": "特征分析", "description": "展示全局 SHAP 重要性、蜂群图和单特征依赖关系。"},
     {"name": "流失预测", "description": "支持单客户实时预测与批量文件预测，批量任务在后台执行并可查看进度。"},
     {"name": "数据与模型", "description": "管理训练数据版本、模型版本、模型评估、解释性评估与参数敏感性实验。"},
-    {"name": "系统信息", "description": "展示运行时环境、当前模型与数据版本、依赖版本和接口清单。"},
+    {"name": "系统信息", "description": "展示运行时环境、当前模型与数据版本、依赖版本和功能模块。"},
 ]
 
 
@@ -26,28 +26,6 @@ def _version(module_name: str) -> str | None:
     except ImportError:
         return None
     return getattr(module, "__version__", None)
-
-
-def _routes(app) -> list[dict]:
-    items = []
-    for route in app.routes:
-        path = getattr(route, "path", "")
-        if not path.startswith("/api/"):
-            continue
-        methods = sorted(method for method in getattr(route, "methods", set()) if method not in {"HEAD", "OPTIONS"})
-        if not methods:
-            continue
-        tags = getattr(route, "tags", None) or ["其他"]
-        items.append(
-            {
-                "path": path,
-                "methods": methods,
-                "name": getattr(route, "name", ""),
-                "tag": tags[0],
-            }
-        )
-    items.sort(key=lambda item: (item["tag"], item["path"]))
-    return items
 
 
 @router.get("/info")
@@ -87,7 +65,6 @@ def info(request: Request, _=Depends(get_current_user)):
                 "numpy": _version("numpy"),
                 "scikit-learn": _version("sklearn"),
             },
-            "routes": _routes(app),
             "modules": MODULES,
         }
     )

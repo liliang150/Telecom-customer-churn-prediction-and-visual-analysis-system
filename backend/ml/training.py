@@ -28,7 +28,15 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from xgboost import XGBClassifier
 
-from backend.ml.preprocessing import ID_COLUMN, LABEL_COLUMN, clean_dataframe, prepare_features
+from backend.ml.preprocessing import (
+    ID_COLUMN,
+    LABEL_COLUMN,
+    NEGATIVE_INVALID_COLUMNS,
+    SENTINEL_MISSING_COLUMNS,
+    SENTINEL_VALUE,
+    clean_dataframe,
+    prepare_features,
+)
 
 
 def _json_value(value):
@@ -239,6 +247,12 @@ def train_models(frame: pd.DataFrame, output_dir: str | Path, quick: bool = Fals
         "risk_thresholds": {"medium": 0.4, "high": 0.7},
         "evaluation_scope": "内部验证集（未参与模型拟合、概率校准或阈值选择）",
         "cleaning_report": cleaning_report,
+        "missing_value_handling": {
+            "sentinel_value": SENTINEL_VALUE,
+            "sentinel_columns": sorted(SENTINEL_MISSING_COLUMNS),
+            "negative_invalid_columns": sorted(NEGATIVE_INVALID_COLUMNS),
+            "imputation": "中位数填补",
+        },
         "metrics": metrics,
         "cross_validation": cross_validation,
     }
