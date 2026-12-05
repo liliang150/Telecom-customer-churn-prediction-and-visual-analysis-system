@@ -1,26 +1,84 @@
 <script setup>
-import { reactive, ref } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Lock, User } from '@element-plus/icons-vue'
 import { useAuth } from '../stores/auth'
 import { getErrorMessage } from '../api/helpers'
 
+const REMEMBER_KEY = 'churn_remember_username'
 const router = useRouter()
 const route = useRoute()
-const { login } = useAuth()
-const form = reactive({ username: 'admin', password: 'admin123' })
+const { login, register } = useAuth()
+const remembered = localStorage.getItem(REMEMBER_KEY) || ''
+const mode = ref('login')
+const form = reactive({ username: remembered || 'admin', password: 'admin123', confirm: '' })
+const remember = ref(Boolean(remembered))
 const loading = ref(false)
 const error = ref('')
+const notice = ref(route.query.expired === '1' ? '登录已过期，请重新登录' : '')
+const capsLock = ref(false)
+const usernameRef = ref()
+const passwordRef = ref()
+
+watch(() => [form.username, form.password, form.confirm], () => {
+  if (error.value) error.value = ''
+})
+
+onMounted(() => {
+  if (window.innerWidth > 760) (form.username ? passwordRef.value : usernameRef.value)?.focus()
+})
+
+function checkCapsLock(event) {
+  capsLock.value = Boolean(event.getModifierState?.('CapsLock'))
+}
+
+function switchMode(next) {
+  if (mode.value === next) return
+  mode.value = next
+  error.value = ''
+  capsLock.value = false
+  form.password = ''
+  form.confirm = ''
+  if (next === 'register') {
+    notice.value = ''
+    if (form.username === 'admin') form.username = ''
+  } else if (!form.username) {
+    form.username = remembered || 'admin'
+  }
+}
 
 async function submit() {
+  if (loading.value) return
   error.value = ''
-  if (!form.username.trim() || !form.password) {
+  notice.value = ''
+  const username = form.username.trim()
+  if (!username || !form.password) {
     error.value = '请输入用户名和密码'
     return
   }
+  if (mode.value === 'register') {
+    if (username.length < 3) {
+      error.value = '用户名至少 3 个字符'
+      return
+    }
+    if (form.password.length < 8) {
+      error.value = '密码至少 8 位'
+      return
+    }
+    if (form.password !== form.confirm) {
+      error.value = '两次输入的密码不一致'
+      return
+    }
+  }
   loading.value = true
   try {
-    await login({ username: form.username.trim(), password: form.password })
+    if (mode.value === 'register') {
+      await register({ username, password: form.password })
+    } else {
+      await login({ username, password: form.password })
+      if (remember.value) localStorage.setItem(REMEMBER_KEY, username)
+      else localStorage.removeItem(REMEMBER_KEY)
+    }
     const redirect = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/') ? route.query.redirect : '/dashboard'
     await router.replace(redirect)
   } catch (err) {
@@ -44,18 +102,33 @@ async function submit() {
     </section>
     <section class="login-workspace">
       <form class="login-form" @submit.prevent="submit">
-        <div class="form-heading"><span>运营工作台</span><h2>欢迎登录</h2><p>使用系统账户进入客户风险工作区</p></div>
+        <div class="form-heading">
+          <span>运营工作台</span>
+          <h2>{{ mode === 'login' ? '欢迎登录' : '创建账户' }}</h2>
+          <p>{{ mode === 'login' ? '使用系统账户进入客户风险工作区' : '注册后以运营用户身份进入工作区' }}</p>
+        </div>
+        <div v-if="notice" class="login-notice" role="status">{{ notice }}</div>
         <div class="field-group">
           <label for="username">用户名</label>
-          <el-input id="username" v-model="form.username" size="large" autocomplete="username" placeholder="请输入用户名" :prefix-icon="User" @keyup.enter="submit" />
+          <el-input id="username" ref="usernameRef" v-model="form.username" size="large" autocomplete="username" placeholder="请输入用户名" :prefix-icon="User" :aria-invalid="Boolean(error)" aria-describedby="login-error" />
         </div>
         <div class="field-group">
-          <label for="password">密码</label>
-          <el-input id="password" v-model="form.password" size="large" type="password" show-password autocomplete="current-password" placeholder="请输入密码" :prefix-icon="Lock" @keyup.enter="submit" />
+          <label for="password">{{ mode === 'login' ? '密码' : '设置密码' }}</label>
+          <el-input id="password" ref="passwordRef" v-model="form.password" size="large" type="password" show-password :autocomplete="mode === 'login' ? 'current-password' : 'new-password'" :placeholder="mode === 'login' ? '请输入密码' : '至少 8 位'" :prefix-icon="Lock" :aria-invalid="Boolean(error)" aria-describedby="login-error" @keyup="checkCapsLock" @blur="capsLock = false" />
+          <div v-if="capsLock" class="caps-hint">大写锁定已开启</div>
         </div>
-        <div class="login-error" aria-live="polite">{{ error }}</div>
-        <el-button type="primary" size="large" native-type="submit" :loading="loading" :disabled="loading">{{ loading ? '正在验证…' : '进入工作台' }}</el-button>
-        <div class="login-hint"><span>答辩演示账户</span><code>admin / admin123</code></div>
+        <div v-if="mode === 'register'" class="field-group">
+          <label for="confirm">确认密码</label>
+          <el-input id="confirm" v-model="form.confirm" size="large" type="password" show-password autocomplete="new-password" placeholder="再次输入密码" :prefix-icon="Lock" :aria-invalid="Boolean(error)" aria-describedby="login-error" />
+        </div>
+        <div v-if="mode === 'login'" class="login-options"><el-checkbox v-model="remember" size="small">记住用户名</el-checkbox></div>
+        <div id="login-error" class="login-error" aria-live="polite">{{ error }}</div>
+        <el-button type="primary" size="large" native-type="submit" :loading="loading" :disabled="loading">{{ loading ? (mode === 'login' ? '正在验证…' : '正在创建…') : (mode === 'login' ? '进入工作台' : '注册并登录') }}</el-button>
+        <div class="login-switch">
+          <template v-if="mode === 'login'">还没有账户？<button type="button" @click="switchMode('register')">立即注册</button></template>
+          <template v-else>已有账户？<button type="button" @click="switchMode('login')">返回登录</button></template>
+        </div>
+        <div v-if="mode === 'login'" class="login-hint"><span>答辩演示账户</span><code>admin / admin123</code></div>
       </form>
       <footer>毕业设计 · 电信客户流失智能运营平台</footer>
     </section>
@@ -81,9 +154,16 @@ async function submit() {
 .form-heading p { margin: 0 0 34px; color: #788895; font-size: 13px; }
 .field-group { margin-bottom: 20px; }.field-group label { display: block; margin-bottom: 8px; color: #3d5569; font-size: 12px; font-weight: 550; }
 .field-group :deep(.el-input__wrapper) { padding: 4px 13px; }
+.login-notice { margin: -18px 0 18px; padding: 9px 12px; border-radius: 8px; background: #eef5fd; color: #2563c7; font-size: 12px; }
+.caps-hint { margin-top: 6px; color: #b7791f; font-size: 12px; }
+.login-options { display: flex; align-items: center; justify-content: space-between; margin: -6px 0 10px; }
+.login-options :deep(.el-checkbox__label) { font-size: 12px; color: #657786; }
 .login-error { min-height: 25px; color: #c74646; font-size: 12px; margin-top: -4px; }
 .login-form > .el-button { width: 100%; height: 44px; }
-.login-hint { margin-top: 20px; display: flex; justify-content: space-between; color: #8a98a4; font-size: 11px; }.login-hint code { color: #597185; font-family: inherit; }
+.login-switch { margin-top: 14px; text-align: center; color: #788895; font-size: 12px; }
+.login-switch button { border: 0; background: none; padding: 0 2px; color: #2563c7; font-size: 12px; cursor: pointer; }
+.login-switch button:hover { text-decoration: underline; }
+.login-hint { margin-top: 16px; display: flex; justify-content: space-between; color: #8a98a4; font-size: 11px; }.login-hint code { color: #597185; font-family: inherit; }
 .login-workspace footer { color: #9aa6af; font-size: 10px; text-align: center; }
 @media (max-width: 760px) { .login-page { grid-template-columns: 1fr; }.login-context { display: none; }.login-workspace { min-height: 100vh; padding: 32px 24px 22px; } }
 </style>

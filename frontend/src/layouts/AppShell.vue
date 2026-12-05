@@ -1,10 +1,12 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import {
-  Aim, DataAnalysis, DataLine, InfoFilled, Menu, SwitchButton, TrendCharts, UserFilled,
+  Aim, ArrowDown, DataAnalysis, DataLine, InfoFilled, Key, Menu, SwitchButton, TrendCharts, UserFilled,
 } from '@element-plus/icons-vue'
 import { authApi } from '../api'
+import { getErrorMessage } from '../api/helpers'
 import { useAuth } from '../stores/auth'
 
 const route = useRoute()
@@ -34,7 +36,40 @@ function handleLogout() {
 
 function handleUnauthorized() {
   logout()
-  if (route.path !== '/login') router.replace({ path: '/login', query: { redirect: route.fullPath } })
+  if (route.path !== '/login') router.replace({ path: '/login', query: { redirect: route.fullPath, expired: '1' } })
+}
+
+const passwordOpen = ref(false)
+const passwordSaving = ref(false)
+const passwordForm = ref({ current: '', next: '', confirm: '' })
+
+function handleUserCommand(command) {
+  if (command === 'password') openPasswordDialog()
+  else if (command === 'logout') handleLogout()
+}
+
+function openPasswordDialog() {
+  passwordForm.value = { current: '', next: '', confirm: '' }
+  passwordOpen.value = true
+}
+
+async function submitPassword() {
+  if (passwordSaving.value) return
+  const { current, next, confirm } = passwordForm.value
+  if (!current || !next) return ElMessage.warning('请填写当前密码和新密码')
+  if (next.length < 8) return ElMessage.warning('新密码至少 8 位')
+  if (next !== confirm) return ElMessage.warning('两次输入的新密码不一致')
+  if (next === current) return ElMessage.warning('新密码不能与当前密码相同')
+  passwordSaving.value = true
+  try {
+    await authApi.changePassword({ current_password: current, new_password: next })
+    ElMessage.success('密码已更新，下次登录请使用新密码')
+    passwordOpen.value = false
+  } catch (err) {
+    ElMessage.error(getErrorMessage(err))
+  } finally {
+    passwordSaving.value = false
+  }
 }
 
 onMounted(() => {
@@ -83,8 +118,19 @@ onBeforeUnmount(() => {
             <i /> <span>{{ health.model_available ? '模型已就绪' : '模型未就绪' }}</span>
             <small v-if="health.model_version">{{ health.model_version }}</small>
           </div>
-          <div class="user-block"><span class="avatar">{{ state.user?.username?.slice(0, 1).toUpperCase() || 'A' }}</span><div><strong>{{ state.user?.username || 'admin' }}</strong><small>{{ state.user?.role === 'admin' ? '系统管理员' : '运营用户' }}</small></div></div>
-          <button class="logout-button" title="退出登录" aria-label="退出登录" @click="handleLogout"><el-icon :size="18"><SwitchButton /></el-icon></button>
+          <el-dropdown trigger="click" placement="bottom-end" @command="handleUserCommand">
+            <button class="user-block" type="button" aria-label="账户菜单">
+              <span class="avatar">{{ state.user?.username?.slice(0, 1).toUpperCase() || 'A' }}</span>
+              <div><strong>{{ state.user?.username || 'admin' }}</strong><small>{{ state.user?.role === 'admin' ? '系统管理员' : '运营用户' }}</small></div>
+              <el-icon class="user-caret" :size="12"><ArrowDown /></el-icon>
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="password"><el-icon><Key /></el-icon>修改密码</el-dropdown-item>
+                <el-dropdown-item command="logout" divided><el-icon><SwitchButton /></el-icon>退出登录</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </div>
       </header>
       <main id="main-content" class="content-area" tabindex="-1">
@@ -95,6 +141,17 @@ onBeforeUnmount(() => {
         </router-view>
       </main>
     </div>
+    <el-dialog v-model="passwordOpen" title="修改密码" width="420px" :close-on-click-modal="false">
+      <el-form label-position="top" @submit.prevent="submitPassword">
+        <el-form-item label="当前密码"><el-input v-model="passwordForm.current" type="password" show-password autocomplete="current-password" /></el-form-item>
+        <el-form-item label="新密码"><el-input v-model="passwordForm.next" type="password" show-password autocomplete="new-password" placeholder="至少 8 位" /></el-form-item>
+        <el-form-item label="确认新密码"><el-input v-model="passwordForm.confirm" type="password" show-password autocomplete="new-password" @keyup.enter="submitPassword" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="passwordOpen = false">取消</el-button>
+        <el-button type="primary" :loading="passwordSaving" :disabled="passwordSaving" @click="submitPassword">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -128,11 +185,13 @@ onBeforeUnmount(() => {
 .model-state { display: flex; align-items: center; gap: 7px; color: #3d6d5d; font-size: 11px; }
 .model-state i { width: 6px; height: 6px; background: #52a17e; border-radius: 50%; }.model-state small { color: #8a98a4; max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
 .model-state.degraded { color: #a16c25; }.model-state.degraded i { background: #d69a37; }
-.user-block { display: flex; align-items: center; gap: 9px; padding-left: 20px; border-left: 1px solid #e2e7eb; }
+.user-block { display: flex; align-items: center; gap: 9px; padding: 4px 8px 4px 20px; border: 0; border-left: 1px solid #e2e7eb; background: transparent; cursor: pointer; text-align: left; border-radius: 0 8px 8px 0; transition: background 160ms ease; }
+.user-block:hover { background: #f4f7fa; }
+.user-caret { color: #8a98a4; }
 .avatar { width: 30px; height: 30px; display: grid; place-items: center; background: #eaf0f8; color: #285481; border-radius: 50%; font-size: 12px; font-weight: 650; }
 .user-block strong { display: block; color: #314b60; font-size: 12px; }.user-block small { display: block; margin-top: 2px; color: #8a98a4; font-size: 9px; }
-.logout-button, .mobile-menu { border: 0; background: transparent; color: #657786; cursor: pointer; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 6px; }
-.logout-button:hover, .mobile-menu:hover { background: #edf2f7; color: #2563c7; }
+.mobile-menu { border: 0; background: transparent; color: #657786; cursor: pointer; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 6px; }
+.mobile-menu:hover { background: #edf2f7; color: #2563c7; }
 .mobile-menu { display: none; }
 .content-area { padding: 26px 28px 36px; min-height: calc(100vh - 64px); }
 .nav-overlay { display: none; }

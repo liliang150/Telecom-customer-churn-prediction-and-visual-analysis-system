@@ -2,6 +2,8 @@ import http from './http'
 
 export const authApi = {
   login: (payload) => http.post('/api/auth/login', payload),
+  register: (payload) => http.post('/api/auth/register', payload),
+  changePassword: (payload) => http.post('/api/auth/password', payload),
   health: () => http.get('/api/health'),
 }
 

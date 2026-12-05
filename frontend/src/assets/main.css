@@ -47,6 +47,8 @@ a { color: inherit; text-decoration: none; }
   outline: 3px solid rgba(37, 99, 199, .34) !important;
   outline-offset: 3px;
 }
+.el-input__inner:focus-visible,
+.el-textarea__inner:focus-visible { outline: none !important; }
 
 .page-fade-enter-active, .page-fade-leave-active { transition: opacity 180ms ease, transform 180ms ease; }
 .page-fade-enter-from { opacity: 0; transform: translateY(4px); }
