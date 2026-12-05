@@ -58,9 +58,9 @@ const swarmOption = computed(() => {
   const swarm = (data.value.swarm || []).filter((item) => names.includes(item.feature))
   const points = normalizeSwarmColors(swarm).map((item, index) => [item.shap_value, names.indexOf(item.feature) + (((index * 37) % 100) / 100 - .5) * .56, item.colorValue, item.value, names.indexOf(item.feature)])
   return {
-    grid: { left: 178, right: 32, top: 28, bottom: 96 },
+    grid: { left: 178, right: 32, top: 44, bottom: 96 },
     tooltip: { trigger: 'item', formatter: ({ value }) => `${names[value[4]]}<br/>特征值：${featureValue(value[3])}<br/>SHAP（对数几率）：${Number(value[0]).toFixed(4)}` },
-    visualMap: { min: 0, max: 1, dimension: 2, orient: 'horizontal', left: 'center', bottom: 3, itemWidth: 10, itemHeight: 100, text: ['特征值高', '特征值低'], calculable: false, textStyle: { color: '#657786', fontSize: 10 }, inRange: { color: ['#367bc5', '#c9d2d7', '#d94b4b'] } },
+    visualMap: { min: 0, max: 1, dimension: 2, calculable: true, orient: 'horizontal', right: 6, top: 2, itemWidth: 10, itemHeight: 96, text: ['特征值高', '特征值低'], textStyle: { color: '#66757f', fontSize: 10 }, inRange: { color: ['#367bc5', '#c9d2d7', '#d94b4b'] } },
     xAxis: { type: 'value', name: 'SHAP 值（对数几率，推高为正）', nameLocation: 'middle', nameGap: 31, nameTextStyle: { color: '#657786', fontSize: 11 }, axisLabel: { color: '#66757f', fontSize: 10 }, splitLine: { lineStyle: { color: '#edf0f2' } } },
     yAxis: { type: 'value', min: -1, max: 12, interval: 1, axisLabel: { color: '#405767', fontSize: 11, width: 164, overflow: 'truncate', formatter: (value) => { const index = Number(value); return Number.isInteger(index) ? names[index] || '' : '' } }, axisLine: { show: false }, axisTick: { show: false }, splitLine: { show: true, lineStyle: { color: '#f1f3f4' } } },
     series: [{ type: 'scatter', data: points, symbolSize: 6, itemStyle: { opacity: .58 }, emphasis: { scale: 1.8, itemStyle: { opacity: 1 } }, markLine: { silent: true, symbol: 'none', lineStyle: { color: '#8b99a4', type: 'solid', width: 1 }, label: { show: false }, data: [{ xAxis: 0 }] } }],
@@ -116,7 +116,7 @@ const dependencyOption = computed(() => {
           <div class="panel-body"><EChart :option="globalOption" :loading="loading" :empty="!data.global.length" height="520px" aria-label="全局 SHAP 特征重要性水平条形图" /></div>
         </section>
         <section class="panel">
-          <div class="panel-header"><div><h2>Top 12 特征蜂群图</h2><p>每个点代表一个客户样本；横向位置表示贡献方向与幅度，纵向轻微分散仅用于减少重叠</p></div><div class="legend"><span class="legend-item"><i class="legend-dot" style="background:#367bc5" />特征值低</span><span class="legend-item"><i class="legend-dot" style="background:#d94b4b" />特征值高</span></div></div>
+          <div class="panel-header"><div><h2>Top 12 特征蜂群图</h2><p>每个点代表一个客户样本；横向位置表示贡献方向与幅度，纵向轻微分散仅用于减少重叠</p></div><span class="chart-hint">拖动色条筛选</span></div>
           <div class="panel-body"><EChart :option="swarmOption" :loading="loading" :empty="!data.swarm.length" height="520px" aria-label="Top 12 特征 SHAP 蜂群散点图" /></div>
         </section>
       </div>
@@ -133,6 +133,7 @@ const dependencyOption = computed(() => {
 .explanation-note { border-left-color: #477dbb; }
 .feature-grid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 18px; align-items: start; }
 .panel-badge { color: #657786; background: #f0f3f6; border-radius: 4px; padding: 4px 8px; font-size: 10px; }
+.chart-hint { color: #66757f; font-size: 11px; white-space: nowrap; }
 .dependency-select { width: 260px; }
 .dependency-note { margin: 0 20px 18px; border-left-color: #477dbb; }
 @media (max-width: 1180px) { .feature-grid { grid-template-columns: 1fr; } }

@@ -340,23 +340,39 @@ const edaCorrelationOption = computed(() => {
 const edaHeatmapOption = computed(() => {
   const matrix = eda.value?.correlation || { features: [], matrix: [] }
   const names = matrix.features || []
+  const shortX = (name) => (name.length > 6 ? `${name.slice(0, 6)}…` : name)
+  const shortY = (name) => (name.length > 7 ? `${name.slice(0, 7)}…` : name)
   return {
-    tooltip: { position: 'top', formatter: (params) => `${names[params.value[1]]} × ${names[params.value[0]]}<br/>相关：${Number(params.value[2]).toFixed(4)}` },
-    grid: { left: 120, right: 24, top: 16, bottom: 92 },
-    xAxis: { type: 'category', data: names, axisLabel: { color: '#66757f', fontSize: 9, rotate: 45, width: 120, overflow: 'truncate' }, axisLine: { show: false }, axisTick: { show: false } },
-    yAxis: { type: 'category', data: names, axisLabel: { color: '#405767', fontSize: 9, width: 110, overflow: 'truncate' }, axisLine: { show: false }, axisTick: { show: false } },
-    visualMap: { min: -1, max: 1, calculable: true, orient: 'horizontal', left: 'center', bottom: 0, itemWidth: 10, itemHeight: 110, text: ['高', '低'], textStyle: { color: '#66757f', fontSize: 9 }, inRange: { color: ['#367bc5', '#f2f5f7', '#d94b4b'] } },
+    tooltip: { position: 'top', formatter: (params) => `${names[params.value[1]]} × ${names[params.value[0]]}<br/>相关系数：${Number(params.value[2]).toFixed(4)}` },
+    grid: { left: 100, right: 18, top: 44, bottom: 84 },
+    xAxis: { type: 'category', data: names.map(shortX), axisLabel: { color: '#66757f', fontSize: 10, rotate: 90, interval: 0, margin: 8 }, axisLine: { show: false }, axisTick: { show: false } },
+    yAxis: { type: 'category', data: names.map(shortY), axisLabel: { color: '#405767', fontSize: 10, width: 86, overflow: 'truncate' }, axisLine: { show: false }, axisTick: { show: false } },
+    visualMap: { min: -1, max: 1, calculable: true, orient: 'horizontal', right: 6, top: 2, itemWidth: 10, itemHeight: 96, text: ['正相关', '负相关'], textStyle: { color: '#66757f', fontSize: 10 }, inRange: { color: ['#367bc5', '#f2f5f7', '#d94b4b'] } },
     series: [{ type: 'heatmap', data: (matrix.matrix || []).flatMap((row, i) => row.map((value, j) => [j, i, value])), label: { show: false }, emphasis: { itemStyle: { shadowBlur: 6, shadowColor: 'rgba(0,0,0,.2)' } } }],
   }
 })
 const edaBinOption = computed(() => {
   const bins = edaSelectedFeature.value?.bins || []
+  const overall = eda.value?.churn_rate
   return {
-    grid: { left: 50, right: 20, top: 22, bottom: 58 },
+    grid: { left: 50, right: 24, top: 30, bottom: 58 },
     tooltip: { trigger: 'axis', formatter: (params) => `${params[0].name}<br/>流失率：${formatPercent(params[0].value)}<br/>样本：${bins[params[0].dataIndex]?.count ?? '—'}` },
     xAxis: { type: 'category', data: bins.map((item) => item.range), axisLabel: { color: '#66757f', fontSize: 9, rotate: 35, interval: 0, width: 90, overflow: 'truncate' }, axisLine: { lineStyle: { color: '#dfe5ea' } }, axisTick: { show: false } },
     yAxis: { type: 'value', axisLabel: { color: '#66757f', fontSize: 10, formatter: (value) => `${Math.round(value * 100)}%` }, splitLine: { lineStyle: { color: '#edf0f2' } } },
-    series: [{ type: 'bar', barMaxWidth: 34, data: bins.map((item) => item.rate), itemStyle: { color: '#477dbb', borderRadius: [3, 3, 0, 0] } }],
+    series: [{
+      type: 'bar',
+      barMaxWidth: 64,
+      data: bins.map((item) => item.rate),
+      itemStyle: { color: '#477dbb', borderRadius: [3, 3, 0, 0] },
+      label: { show: true, position: 'top', color: '#405767', fontSize: 10, formatter: ({ value }) => formatPercent(value) },
+      markLine: overall == null ? undefined : {
+        silent: true,
+        symbol: 'none',
+        lineStyle: { color: '#8b99a4', type: 'dashed', width: 1 },
+        label: { formatter: `整体 ${formatPercent(overall)}`, position: 'insideStartTop', color: '#66757f', fontSize: 10 },
+        data: [{ yAxis: overall }],
+      },
+    }],
   }
 })
 const trainingDataName = computed(() => {
@@ -493,7 +509,10 @@ const cvModels = computed(() => {
             <div class="panel-header"><div><h2>特征与流失关系</h2><p>按与流失标签的相关性排序；可切换特征查看分箱流失率</p></div><el-button :icon="Refresh" :loading="edaLoading" @click="loadEda">刷新分析</el-button></div>
             <div class="eda-grid" v-loading="edaLoading">
               <div class="eda-block"><h3>特征相关性 Top 12</h3><EChart :option="edaCorrelationOption" :empty="!eda?.features?.length" height="360px" aria-label="特征与流失标签相关性条形图" /></div>
-              <div class="eda-block"><h3>Top 特征相关性矩阵</h3><EChart :option="edaHeatmapOption" :empty="!eda?.correlation?.features?.length" height="360px" aria-label="Top 特征相关性热力图" /></div>
+              <div class="eda-block">
+                <div class="eda-matrix-head"><h3>Top 特征相关性矩阵</h3><span class="eda-matrix-hint">拖动色条筛选</span></div>
+                <EChart :key="eda?.correlation?.features?.length || 0" :option="edaHeatmapOption" :empty="!eda?.correlation?.features?.length" height="360px" aria-label="Top 特征相关性热力图" />
+              </div>
             </div>
             <div class="eda-bin-head"><h3>分箱流失率</h3><el-select v-model="edaFeature" class="eda-select" filterable :disabled="!eda?.features?.length"><el-option v-for="item in eda?.features || []" :key="item.feature" :label="item.feature" :value="item.feature" /></el-select></div>
             <EChart :option="edaBinOption" :empty="!edaSelectedFeature?.bins?.length" height="300px" aria-label="选中特征的分箱流失率柱状图" />
@@ -647,7 +666,7 @@ const cvModels = computed(() => {
           <div class="chart-grid mt-18">
             <section class="panel"><div class="panel-header"><div><h2>ROC 曲线</h2><p>比较不同阈值下的真正率与假阳性率</p></div></div><div class="panel-body"><EChart :option="rocOption" :loading="modelLoading" :empty="!metadata" height="320px" aria-label="XGBoost 与逻辑回归 ROC 曲线" /></div></section>
             <section class="panel"><div class="panel-header"><div><h2>PR 曲线</h2><p>关注流失正类的精确率与召回率权衡</p></div></div><div class="panel-body"><EChart :option="prOption" :loading="modelLoading" :empty="!metadata" height="320px" aria-label="XGBoost 与逻辑回归 PR 曲线" /></div></section>
-            <section class="panel"><div class="panel-header"><div><h2>阈值与指标权衡</h2><p>在内部验证集上扫描分类阈值，虚线为当前生效模型所用阈值</p></div></div><div class="panel-body"><EChart :option="thresholdOption" :loading="thresholdLoading" :error="thresholdError" :empty="!thresholdCurve?.points?.length" height="320px" aria-label="分类阈值与召回率、精确率、F1 的权衡曲线" /></div><div v-if="thresholdCurve?.note" class="inline-note mt-18"><span>{{ thresholdCurve.note }}</span></div></section>
+            <section class="panel span-2"><div class="panel-header"><div><h2>阈值与指标权衡</h2><p>在内部验证集上扫描分类阈值，虚线为当前生效模型所用阈值</p></div></div><div class="panel-body"><EChart :option="thresholdOption" :loading="thresholdLoading" :error="thresholdError" :empty="!thresholdCurve?.points?.length" height="320px" aria-label="分类阈值与召回率、精确率、F1 的权衡曲线" /></div><div v-if="thresholdCurve?.note" class="inline-note mt-18"><span>{{ thresholdCurve.note }}</span></div></section>
           </div>
           <section v-if="cvModels.length" class="panel mt-18">
             <div class="panel-header"><div><h2>固定配置交叉验证</h2><p>{{ cvModels[0].value.note }}；评分指标为 ROC-AUC</p></div><span class="model-chip">{{ cvModels[0].value.folds }} 折 · random_state=42</span></div>
@@ -700,11 +719,14 @@ const cvModels = computed(() => {
 @media (max-width: 900px) { .model-card-grid { grid-template-columns: 1fr; } }
 .eda-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; padding: 16px 18px; }
 .eda-block h3 { margin: 0 0 6px; color: #233e52; font-size: 13px; }
+.eda-matrix-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; min-height: 26px; margin-bottom: 6px; }
+.eda-matrix-head h3 { margin: 0; }
+.eda-select { width: 260px; }
 .eda-bin-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 18px 4px; border-top: 1px solid #edf0f2; }
 .eda-bin-head h3 { margin: 0; color: #233e52; font-size: 13px; }
-.eda-select { width: 260px; }
+.eda-matrix-hint { color: #66757f; font-size: 11px; white-space: nowrap; }
 .eda-note { margin: 0 18px 18px; }
-@media (max-width: 900px) { .eda-grid { grid-template-columns: 1fr; gap: 16px; } .eda-select { width: 100%; } }
+@media (max-width: 900px) { .eda-grid { grid-template-columns: 1fr; gap: 16px; } .eda-select { width: 100%; } .eda-bin-head { flex-wrap: wrap; } }
 @media (max-width: 1050px) { .risk-group-grid { grid-template-columns: 1fr; gap: 18px; } }
 @media (max-width: 800px) { .explain-grid { grid-template-columns: 1fr; }.explain-kpi + .explain-kpi { border-left: 0; border-top: 1px solid #e8edf0; } }
 @media (max-width: 540px) { .explain-kpi { padding: 14px 12px; }.risk-group-grid { padding: 16px 12px 4px; } }
