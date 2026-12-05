@@ -190,7 +190,7 @@ onMounted(() => { loadSample(); loadBatches() })
               <div class="probability-result"><span>客户 {{ result.customer_id }} 的流失概率</span><strong>{{ formatPercent(result.probability, 2) }}</strong><el-progress :percentage="Number((result.probability * 100).toFixed(1))" :stroke-width="7" :show-text="false" :color="result.probability >= .7 ? '#d94b4b' : result.probability >= .4 ? '#d49b3e' : '#477dbb'" /><small>模型 {{ result.model_version }} · {{ formatDate(result.predicted_at) }}</small></div>
               <div class="result-section-head"><h3>Top SHAP 特征瀑布图</h3><div class="legend"><span class="legend-item"><i class="legend-dot" style="background:#d94b4b" />推高</span><span class="legend-item"><i class="legend-dot" style="background:#367bc5" />降低</span></div></div>
               <ShapWaterfall :features="result.top_features" :base-value="result.base_value" height="330px" />
-              <div class="waterfall-note">从基线出发逐项累加 Top 特征贡献，虚线连接相邻累计位置；右侧为独立贡献数值。</div>
+              <div class="waterfall-note">从基线出发逐项累加 Top 特征贡献，虚线连接相邻累计位置；右侧为独立贡献数值。SHAP 值单位为对数几率（log-odds），解释对象为校准前的 XGBoost 输出，与最终流失概率同向，但不可直接相加还原为概率。</div>
               <section class="advice-box"><h3>建议挽留动作</h3><p>{{ result.advice }}</p></section>
             </div>
             <div v-else class="result-empty"><div class="empty-symbol" aria-hidden="true">%</div><h3>{{ predicting ? '正在生成客户风险画像' : '等待生成预测' }}</h3><p>{{ predicting ? '模型正在计算概率与 SHAP 特征贡献…' : '核对左侧客户特征后，点击“生成流失预测”查看概率、归因和挽留建议。' }}</p></div>

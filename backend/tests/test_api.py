@@ -129,6 +129,22 @@ def test_system_info_exposes_runtime_model_and_modules(client, auth):
     assert "routes" not in data
 
 
+def test_threshold_curve_returns_sorted_sweep(client, auth):
+    response = client.get("/api/model/threshold-curve", headers=auth)
+    assert response.status_code == 200
+    data = response.json()["data"]
+
+    thresholds = [point["threshold"] for point in data["points"]]
+    assert len(thresholds) >= 10
+    assert thresholds == sorted(thresholds)
+    assert data["validation_rows"] > 0
+    for point in data["points"]:
+        assert 0 <= point["recall"] <= 1
+        assert 0 <= point["precision"] <= 1
+        assert 0 <= point["f1"] <= 1
+    assert 0 < data["selected"]["threshold"] < 1
+
+
 def test_data_eda_returns_correlations_and_bins(client, auth):
     response = client.get("/api/data/eda", headers=auth)
     assert response.status_code == 200

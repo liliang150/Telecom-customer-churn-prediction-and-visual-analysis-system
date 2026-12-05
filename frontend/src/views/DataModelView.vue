@@ -24,6 +24,9 @@ const deleting = ref('')
 const candidate = ref(null)
 const explainability = ref(null)
 const explainLoading = ref(false)
+const thresholdCurve = ref(null)
+const thresholdLoading = ref(false)
+const thresholdError = ref('')
 const sensitivity = ref(null)
 const sensitivityRunning = ref(false)
 const sensitivityProgress = ref({ completed: 0, total: 6, current_depth: null })
@@ -78,10 +81,18 @@ async function loadModel() {
     const [evaluation, versionItems] = await Promise.all([modelApi.evaluate(), modelApi.versions()])
     metadata.value = evaluation
     versions.value = versionItems
+    loadThresholdCurve()
   } catch (err) { modelError.value = getErrorMessage(err) } finally { modelLoading.value = false }
 }
-async function loadExplainability() {
-  explainLoading.value = true
+async function loadThresholdCurve() {
+  thresholdLoading.value = true; thresholdError.value = ''
+  try {
+    thresholdCurve.value = await modelApi.thresholdCurve()
+  } catch (err) {
+    thresholdCurve.value = null; thresholdError.value = getErrorMessage(err)
+  } finally { thresholdLoading.value = false }
+}
+async function loadExplainability() {  explainLoading.value = true
   try {
     explainability.value = await modelApi.explainability()
   } catch {
@@ -401,6 +412,34 @@ function curveOption(key, xName, yName, diagonal = false) {
 }
 const rocOption = computed(() => curveOption('roc_curve', '假阳性率 FPR', '真正率 TPR', true))
 const prOption = computed(() => curveOption('pr_curve', '召回率 Recall', '精确率 Precision'))
+const thresholdOption = computed(() => {
+  const points = thresholdCurve.value?.points || []
+  const selected = thresholdCurve.value?.selected?.threshold
+  const line = (name, key, color) => ({
+    name, type: 'line', showSymbol: false, smooth: false, itemStyle: { color }, lineStyle: { width: 1.6, color },
+    data: points.map((point) => [point.threshold, point[key]]),
+  })
+  return {
+    grid: { left: 52, right: 26, top: 44, bottom: 48 },
+    legend: { top: 4, right: 8, textStyle: { color: '#657786', fontSize: 10 } },
+    tooltip: { trigger: 'axis', valueFormatter: (value) => formatNumber(value, 3) },
+    xAxis: { type: 'value', min: 0, max: 1, name: '分类阈值', nameLocation: 'middle', nameGap: 30, nameTextStyle: { color: '#657786', fontSize: 10 }, axisLabel: { color: '#7a8a97', fontSize: 10 }, splitLine: { lineStyle: { color: '#f0f2f4' } } },
+    yAxis: { type: 'value', min: 0, max: 1, name: '指标值', nameTextStyle: { color: '#657786', fontSize: 10 }, axisLabel: { color: '#7a8a97', fontSize: 10 }, splitLine: { lineStyle: { color: '#edf0f2' } } },
+    series: [
+      {
+        ...line('召回率', 'recall', '#d94b4b'),
+        markLine: selected === undefined || selected === null ? undefined : {
+          silent: true, symbol: 'none',
+          lineStyle: { color: '#8b99a4', type: 'dashed', width: 1 },
+          label: { formatter: `当前阈值 ${formatNumber(selected, 3)}`, color: '#657786', fontSize: 10, position: 'insideEndTop' },
+          data: [{ xAxis: selected }],
+        },
+      },
+      line('精确率', 'precision', '#367bc5'),
+      line('F1', 'f1', '#2f8f6b'),
+    ],
+  }
+})
 const cvModels = computed(() => {
   const cv = metadata.value?.cross_validation || {}
   return [
@@ -608,6 +647,7 @@ const cvModels = computed(() => {
           <div class="chart-grid mt-18">
             <section class="panel"><div class="panel-header"><div><h2>ROC 曲线</h2><p>比较不同阈值下的真正率与假阳性率</p></div></div><div class="panel-body"><EChart :option="rocOption" :loading="modelLoading" :empty="!metadata" height="340px" aria-label="XGBoost 与逻辑回归 ROC 曲线" /></div></section>
             <section class="panel"><div class="panel-header"><div><h2>PR 曲线</h2><p>关注流失正类的精确率与召回率权衡</p></div></div><div class="panel-body"><EChart :option="prOption" :loading="modelLoading" :empty="!metadata" height="340px" aria-label="XGBoost 与逻辑回归 PR 曲线" /></div></section>
+            <section class="panel"><div class="panel-header"><div><h2>阈值与指标权衡</h2><p>在内部验证集上扫描分类阈值，虚线为当前生效模型所用阈值</p></div></div><div class="panel-body"><EChart :option="thresholdOption" :loading="thresholdLoading" :error="thresholdError" :empty="!thresholdCurve?.points?.length" height="340px" aria-label="分类阈值与召回率、精确率、F1 的权衡曲线" /></div><div v-if="thresholdCurve?.note" class="inline-note mt-18"><span>{{ thresholdCurve.note }}</span></div></section>
           </div>
           <section v-if="cvModels.length" class="panel mt-18">
             <div class="panel-header"><div><h2>固定配置交叉验证</h2><p>{{ cvModels[0].value.note }}；评分指标为 ROC-AUC</p></div><span class="model-chip">{{ cvModels[0].value.folds }} 折 · random_state=42</span></div>

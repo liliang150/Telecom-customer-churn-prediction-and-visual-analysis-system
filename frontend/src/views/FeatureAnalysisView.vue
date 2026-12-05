@@ -59,9 +59,9 @@ const swarmOption = computed(() => {
   const points = normalizeSwarmColors(swarm).map((item, index) => [item.shap_value, names.indexOf(item.feature) + (((index * 37) % 100) / 100 - .5) * .56, item.colorValue, item.value, names.indexOf(item.feature)])
   return {
     grid: { left: 178, right: 32, top: 28, bottom: 96 },
-    tooltip: { trigger: 'item', formatter: ({ value }) => `${names[value[4]]}<br/>特征值：${featureValue(value[3])}<br/>SHAP：${Number(value[0]).toFixed(4)}` },
+    tooltip: { trigger: 'item', formatter: ({ value }) => `${names[value[4]]}<br/>特征值：${featureValue(value[3])}<br/>SHAP（对数几率）：${Number(value[0]).toFixed(4)}` },
     visualMap: { min: 0, max: 1, dimension: 2, orient: 'horizontal', left: 'center', bottom: 3, itemWidth: 10, itemHeight: 100, text: ['特征值高', '特征值低'], calculable: false, textStyle: { color: '#657786', fontSize: 10 }, inRange: { color: ['#367bc5', '#c9d2d7', '#d94b4b'] } },
-    xAxis: { type: 'value', name: 'SHAP 值（对流失预测的贡献）', nameLocation: 'middle', nameGap: 31, nameTextStyle: { color: '#657786', fontSize: 11 }, axisLabel: { color: '#7a8a97', fontSize: 10 }, splitLine: { lineStyle: { color: '#edf0f2' } } },
+    xAxis: { type: 'value', name: 'SHAP 值（对数几率，推高为正）', nameLocation: 'middle', nameGap: 31, nameTextStyle: { color: '#657786', fontSize: 11 }, axisLabel: { color: '#7a8a97', fontSize: 10 }, splitLine: { lineStyle: { color: '#edf0f2' } } },
     yAxis: { type: 'value', min: -1, max: 12, interval: 1, axisLabel: { color: '#405767', fontSize: 11, width: 164, overflow: 'truncate', formatter: (value) => { const index = Number(value); return Number.isInteger(index) ? names[index] || '' : '' } }, axisLine: { show: false }, axisTick: { show: false }, splitLine: { show: true, lineStyle: { color: '#f1f3f4' } } },
     series: [{ type: 'scatter', data: points, symbolSize: 6, itemStyle: { opacity: .58 }, emphasis: { scale: 1.8, itemStyle: { opacity: 1 } }, markLine: { silent: true, symbol: 'none', lineStyle: { color: '#8b99a4', type: 'solid', width: 1 }, label: { show: false }, data: [{ xAxis: 0 }] } }],
   }
@@ -70,7 +70,7 @@ const dependencyOption = computed(() => {
   const points = (dependency.value?.points || []).filter((item) => item.value !== null)
   return {
     grid: { left: 58, right: 24, top: 26, bottom: 48 },
-    tooltip: { trigger: 'item', formatter: ({ value }) => `特征值：${formatNumber(value[0], 3)}<br/>SHAP：${Number(value[1]).toFixed(4)}` },
+    tooltip: { trigger: 'item', formatter: ({ value }) => `特征值：${formatNumber(value[0], 3)}<br/>SHAP（对数几率）：${Number(value[1]).toFixed(4)}` },
     xAxis: {
       type: 'value',
       name: '特征取值',
@@ -82,7 +82,7 @@ const dependencyOption = computed(() => {
     },
     yAxis: {
       type: 'value',
-      name: 'SHAP 贡献',
+      name: 'SHAP 贡献（对数几率）',
       nameTextStyle: { color: '#7a8a97', fontSize: 10 },
       axisLabel: { color: '#7a8a97', fontSize: 10 },
       splitLine: { lineStyle: { color: '#edf0f2' } },

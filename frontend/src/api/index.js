@@ -46,6 +46,7 @@ export const systemApi = {
 
 export const modelApi = {
   evaluate: () => http.get('/api/model/evaluate'),
+  thresholdCurve: () => http.get('/api/model/threshold-curve'),
   explainability: () => http.get('/api/model/explainability'),
   sensitivity: () => http.get('/api/model/sensitivity'),
   runSensitivity: () => http.post('/api/model/sensitivity', { quick: false }),

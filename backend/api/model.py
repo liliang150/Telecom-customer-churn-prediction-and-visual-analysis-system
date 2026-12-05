@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from backend.artifacts import ActiveModelDeletionError
 from backend.dependencies import get_current_user, get_db, require_admin
 from backend.ml.report import build_evaluation_report
+from backend.ml.threshold_curve import build_threshold_curve
 from backend.ml.training import train_models
 from backend.schemas import TrainRequest, VersionRequest, success
 from backend.services import (
@@ -19,6 +20,19 @@ router = APIRouter(prefix="/api/model", tags=["模型管理"])
 def evaluate(request: Request, _=Depends(get_current_user)):
     bundle = request.app.state.model_store.load_active()
     return success(bundle["metadata"])
+
+
+@router.get("/threshold-curve")
+def threshold_curve(request: Request, _=Depends(get_current_user)):
+    app = request.app
+    bundle = app.state.model_store.load_active()
+    cache_key = (bundle["metadata"].get("version"), app.state.data_service.active_version())
+    cache = getattr(app.state, "threshold_curve_cache", None)
+    if cache and cache.get("key") == cache_key:
+        return success(cache["payload"])
+    payload = build_threshold_curve(app.state.data_service.train(), bundle)
+    app.state.threshold_curve_cache = {"key": cache_key, "payload": payload}
+    return success(payload)
 
 
 @router.get("/explainability")

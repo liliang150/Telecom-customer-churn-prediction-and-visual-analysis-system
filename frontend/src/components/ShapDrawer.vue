@@ -40,7 +40,7 @@ watch(() => [props.customerId, props.modelValue], load, { immediate: true })
           <div><span>流失概率</span><strong>{{ formatPercent(result.probability) }}</strong></div>
           <RiskTag :level="result.risk_level" />
         </div>
-        <p class="model-note">模型版本 {{ result.model_version }} · 基于当前生效模型解释</p>
+        <p class="model-note">模型版本 {{ result.model_version }} · 基于当前生效模型解释 · SHAP 值为对数几率（log-odds），解释校准前的 XGBoost 输出</p>
         <div class="drawer-section-head">
           <h3>关键特征贡献</h3>
           <div class="legend"><span class="legend-item"><i class="legend-dot" style="background:#d94b4b" />推高</span><span class="legend-item"><i class="legend-dot" style="background:#367bc5" />降低</span></div>

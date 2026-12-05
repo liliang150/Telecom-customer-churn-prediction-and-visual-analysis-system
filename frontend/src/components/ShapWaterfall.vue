@@ -34,7 +34,7 @@ const option = computed(() => {
       formatter: (params) => {
         const row = rows[params[0]?.dataIndex]
         if (!row) return ''
-        return `<strong>${row.feature}</strong><br/>特征值：${featureValue(row.feature_value)}<br/>SHAP 贡献：<span style="color:${row.shap_value >= 0 ? colors.positive : colors.negative}">${row.shap_value >= 0 ? '+' : ''}${Number(row.shap_value).toFixed(4)}</span>`
+        return `<strong>${row.feature}</strong><br/>特征值：${featureValue(row.feature_value)}<br/>SHAP 贡献（对数几率）：<span style="color:${row.shap_value >= 0 ? colors.positive : colors.negative}">${row.shap_value >= 0 ? '+' : ''}${Number(row.shap_value).toFixed(4)}</span>`
       },
     },
     xAxis: {
@@ -77,5 +77,5 @@ const option = computed(() => {
 </script>
 
 <template>
-  <EChart :option="option" :height="height" :loading="loading" :error="error" :empty="!features.length" aria-label="单客户 SHAP 贡献瀑布图，右侧标注各特征正负贡献值" />
+  <EChart :option="option" :height="height" :loading="loading" :error="error" :empty="!features.length" aria-label="单客户 SHAP 贡献瀑布图（单位为对数几率），右侧标注各特征正负贡献值" />
 </template>
