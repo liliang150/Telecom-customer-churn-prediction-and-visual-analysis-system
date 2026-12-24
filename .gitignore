@@ -32,6 +32,9 @@ backups/
 # 开题答辩材料（PPT、演讲稿、开题报告等，不入库）
 开题答辩材料/
 
+# 开题报告计划设计文档（仅本地）
+docs/superpowers/specs/2026-12-05-opening-report-plan-design.md
+
 # OS
 .DS_Store
 Thumbs.db
