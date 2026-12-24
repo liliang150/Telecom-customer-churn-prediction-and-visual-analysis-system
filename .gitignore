@@ -29,6 +29,9 @@ backups/
 # Local visual companion artifacts
 .superpowers/
 
+# 开题答辩材料（PPT、演讲稿、开题报告等，不入库）
+开题答辩材料/
+
 # OS
 .DS_Store
 Thumbs.db
