@@ -1,4 +1,6 @@
 <script setup>
+// 系统信息页：展示运行环境、当前模型与数据版本、依赖版本和功能模块清单。
+// 数据全部来自 /api/system/info，页面本身不做额外计算。
 import { onMounted, ref } from 'vue'
 import { Refresh } from '@element-plus/icons-vue'
 import { systemApi } from '../api'

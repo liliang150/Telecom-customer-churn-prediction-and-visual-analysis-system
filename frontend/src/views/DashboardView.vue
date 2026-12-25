@@ -1,4 +1,6 @@
 <script setup>
+// 风险总览页：展示当前预测批次的 KPI、风险结构、概率直方图、区域高风险率、
+// 费用-概率散点与高风险客户滚动名单，并可从名单直接打开单客户 SHAP 归因抽屉。
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import { Refresh, Right } from '@element-plus/icons-vue'
 import { analysisApi, predictApi } from '../api'
@@ -12,20 +14,24 @@ import ShapDrawer from '../components/ShapDrawer.vue'
 const loading = ref(false)
 const error = ref('')
 const data = ref(null)
+// 批次列表用于右上角切换“查看哪个批次的预测结果”，空字符串代表默认取最新批次
 const batches = ref([])
 const selectedBatch = ref('')
 const drawerOpen = ref(false)
 const selectedCustomer = ref('')
+// 高风险名单使用虚拟滚动 + 自动循环滚动，这里保存视口与滚动位置
 const priorityViewport = ref(null)
 const priorityVisibleScrollTop = ref(0)
 const priorityFlow = computed(() => buildPriorityFlow(data.value?.high_risk_customers || [], 6))
 const priorityWindow = computed(() => buildPriorityWindow(priorityFlow.value.items, priorityVisibleScrollTop.value, 6))
+// 风险摘要中“高风险率最高区域”：按 high_rate 取最大
 const topRegion = computed(() => {
   const items = [...(data.value?.regions || [])]
   if (!items.length) return null
   return items.sort((a, b) => b.high_rate - a.high_rate)[0]
 })
 
+// 加载总览数据；selectedBatch 为空时不传参数，后端自动选择最新批次
 async function load() {
   loading.value = true
   error.value = ''
@@ -34,6 +40,7 @@ async function load() {
 async function loadBatches() {
   try { batches.value = await predictApi.batches() } catch { batches.value = [] }
 }
+// 打开右侧抽屉查看单客户归因
 function openShap(row) { selectedCustomer.value = row.customer_id; drawerOpen.value = true }
 
 const priorityMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -41,6 +48,7 @@ let priorityFrame = 0
 let previousTimestamp = 0
 let priorityScrollPosition = 0
 let appliedPriorityScrollTop = 0
+// 同步用户手动滚动：区分程序写入的滚动值，避免自动动画与手动滚动互相打架
 function syncPriorityScroll() {
   const viewport = priorityViewport.value
   if (!viewport) return
@@ -48,11 +56,13 @@ function syncPriorityScroll() {
   appliedPriorityScrollTop = viewport.scrollTop
   priorityVisibleScrollTop.value = viewport.scrollTop
 }
+// 逐帧驱动自动滚动：鼠标悬停或键盘聚焦时暂停，系统开启减少动效时不滚动
 function animatePriority(timestamp) {
   const viewport = priorityViewport.value
   const paused = viewport?.matches(':hover') || viewport?.matches(':focus-within')
   syncPriorityScroll()
   if (viewport && priorityFlow.value.shouldFlow && !priorityMotion.matches && !paused) {
+    // 限制单帧间隔 ≤64ms，页面切回前台时不会突然跳跃一大段
     const elapsed = previousTimestamp ? Math.min(timestamp - previousTimestamp, 64) : 0
     const sequenceHeight = priorityFlow.value.items.length * 48
     const duration = priorityFlow.value.items.length * 3500
@@ -64,6 +74,7 @@ function animatePriority(timestamp) {
   previousTimestamp = timestamp
   priorityFrame = requestAnimationFrame(animatePriority)
 }
+// 预测完成事件：刷新批次列表；若当前是“最新批次”视图则一并刷新总览
 function refreshAfterPrediction() {
   loadBatches()
   if (!selectedBatch.value) load()
@@ -71,10 +82,12 @@ function refreshAfterPrediction() {
 onMounted(() => {
   load()
   loadBatches()
+  // 模型/数据/预测三类更新事件都会触发刷新，保持页面与后台状态一致
   window.addEventListener('model:updated', load)
   window.addEventListener('data:updated', load)
   window.addEventListener('prediction:updated', refreshAfterPrediction)
 })
+// keep-alive 缓存页面：激活时重启滚动动画，离开时停止以节省性能
 onActivated(() => {
   previousTimestamp = 0
   priorityFrame = requestAnimationFrame(animatePriority)
@@ -87,12 +100,14 @@ onBeforeUnmount(() => {
   window.removeEventListener('prediction:updated', refreshAfterPrediction)
 })
 
+// 风险结构环形图：中心显示预测客户总数，数据为低/中/高风险三类计数
 const riskOption = computed(() => ({
   color: ['#8ba5b7', '#d49b3e', '#d94b4b'],
   tooltip: { trigger: 'item', formatter: '{b}<br/>{c} 人 · {d}%' },
   legend: { bottom: 0, icon: 'circle', itemWidth: 8, itemHeight: 8, textStyle: { color: '#657786', fontSize: 11 } },
   series: [{ type: 'pie', radius: ['52%', '72%'], center: ['50%', '43%'], avoidLabelOverlap: true, itemStyle: { borderColor: '#fffefb', borderWidth: 3 }, label: { show: true, position: 'center', formatter: () => `${formatNumber(data.value?.kpis.predicted_customers)}\n预测客户`, color: '#102a43', fontSize: 18, lineHeight: 27, fontWeight: 600 }, emphasis: { label: { show: true } }, data: data.value?.risk_distribution || [] }],
 }))
+// 概率直方图：后端已按 0.1 分十档统计好计数，这里直接作为类目轴数据
 const histogramOption = computed(() => ({
   grid: { left: 46, right: 20, top: 22, bottom: 38 },
   tooltip: { trigger: 'axis', formatter: (params) => `流失概率 ${params[0].name}<br/>客户数：${formatNumber(params[0].value)}` },
@@ -100,6 +115,7 @@ const histogramOption = computed(() => ({
   yAxis: { type: 'value', minInterval: 1, axisLabel: { color: '#66757f', fontSize: 10 }, splitLine: { lineStyle: { color: '#edf0f2' } } },
   series: [{ type: 'bar', data: data.value?.probability_distribution.map((item) => item.count) || [], barMaxWidth: 32, itemStyle: { color: '#477dbb', borderRadius: [3, 3, 0, 0] } }],
 }))
+// 区域高风险率横向条形图：按高风险率升序排列，使最高的区域显示在顶部
 const regionOption = computed(() => {
   const items = [...(data.value?.regions || [])].sort((a, b) => a.high_rate - b.high_rate)
   return {
@@ -110,6 +126,7 @@ const regionOption = computed(() => {
     series: [{ type: 'bar', data: items.map((item) => item.high_rate), barMaxWidth: 17, itemStyle: { color: '#d94b4b', borderRadius: [0, 3, 3, 0] }, label: { show: true, position: 'right', color: '#7b5555', fontSize: 10, formatter: ({ value }) => formatPercent(value) } }],
   }
 })
+// 费用-概率散点图：按风险等级拆成三个系列，便于观察高费用客户是否集中在中高风险
 const scatterOption = computed(() => {
   const groups = ['低风险', '中风险', '高风险']
   const colors = { 低风险: '#6c94bd', 中风险: '#d49b3e', 高风险: '#d94b4b' }

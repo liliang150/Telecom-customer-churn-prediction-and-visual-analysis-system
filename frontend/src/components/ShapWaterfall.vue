@@ -1,20 +1,27 @@
 <script setup>
+// 单客户 SHAP 瀑布图：从基线值出发，按 |SHAP| 降序逐项累加各特征贡献，
+// 直观展示“从哪里出发、被哪些因素推到当前预测值”。
+// 数据来自后端 top_features（最多 12 个），SHAP 单位为对数几率（log-odds）。
 import { computed } from 'vue'
 import EChart from './EChart.vue'
 import { featureValue } from '../utils/format'
 
 const props = defineProps({
+  // [{feature, feature_value, shap_value}]，按 |SHAP| 降序
   features: { type: Array, default: () => [] },
+  // 模型基线期望值（对数几率）；缺失时按 0 起算
   baseValue: { type: Number, default: null },
   height: { type: String, default: '330px' },
   loading: Boolean,
   error: { type: String, default: '' },
 })
 
+// 条目较多时加高画布，避免柱体过密
 const chartHeight = computed(() => ((props.features?.length || 0) > 8 ? '520px' : props.height))
 
 const option = computed(() => {
   const items = props.features || []
+  // 累计计算每根柱子的起点 before 与终点 after，形成阶梯式瀑布
   let running = Number(props.baseValue ?? 0)
   const rows = items.map((item) => {
     const before = running
@@ -24,6 +31,7 @@ const option = computed(() => {
   const values = rows.flatMap((row) => [row.before, row.after])
   const minValue = Math.min(0, ...values)
   const maxValue = Math.max(0, ...values)
+  // span 同时兜底 0.1，避免全部贡献接近 0 时坐标轴范围退化为 0 导致无法绘制
   const span = Math.max(maxValue - minValue, Math.abs(maxValue), Math.abs(minValue), 0.1)
   const labelX = maxValue + span * 0.1
   const colors = { positive: '#d94b4b', negative: '#367bc5' }
@@ -54,9 +62,12 @@ const option = computed(() => {
       axisLine: { show: false }, axisTick: { show: false },
     },
     series: [
+      // 透明“辅助柱”把每根贡献柱推到累计位置，是实现瀑布错位的关键
       { name: '辅助', type: 'bar', stack: 'shap', silent: true, barWidth: 18, itemStyle: { color: 'transparent' }, emphasis: { disabled: true }, data: rows.map((row) => Math.min(row.before, row.after)) },
+      // 正向贡献（推高流失）向右生长，负向贡献（降低流失）取绝对值后向左堆叠
       { name: '推高流失风险', type: 'bar', stack: 'shap', barWidth: 18, itemStyle: { color: colors.positive, borderRadius: [2, 2, 2, 2] }, data: rows.map((row) => row.shap_value > 0 ? row.shap_value : null) },
       { name: '降低流失风险', type: 'bar', stack: 'shap', barWidth: 18, itemStyle: { color: colors.negative, borderRadius: [2, 2, 2, 2] }, data: rows.map((row) => row.shap_value < 0 ? Math.abs(row.shap_value) : null) },
+      // 虚线连接相邻两行的累计位置，体现“逐项累加”的瀑布关系
       {
         type: 'custom', silent: true, data: rows.slice(0, -1).map((row, index) => [row.after, index]),
         renderItem: (params, api) => {
@@ -65,6 +76,7 @@ const option = computed(() => {
           return { type: 'line', shape: { x1: start[0], y1: start[1], x2: end[0], y2: end[1] }, style: { stroke: '#b7c2cc', lineWidth: 1, lineDash: [3, 3] } }
         },
       },
+      // 右侧固定位置标注每个特征的具体贡献数值
       {
         type: 'custom', silent: true, data: rows.map((row, index) => [labelX, index, row.shap_value]),
         renderItem: (params, api) => {

@@ -1,4 +1,6 @@
 <script setup>
+// 单客户 SHAP 归因抽屉：传入 customerId 后请求 /api/analysis/shap，
+// 展示流失概率、风险标签、Top 特征瀑布图、贡献明细与挽留建议。
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { analysisApi } from '../api'
@@ -9,11 +11,13 @@ import ShapWaterfall from './ShapWaterfall.vue'
 
 const props = defineProps({ modelValue: Boolean, customerId: { type: [String, Number], default: '' } })
 const emit = defineEmits(['update:modelValue'])
+// 用 computed 把 v-model 转成显隐状态，保持与 Element Plus 抽屉双向绑定
 const visible = computed({ get: () => props.modelValue, set: (value) => emit('update:modelValue', value) })
 const loading = ref(false)
 const result = ref(null)
 const error = ref('')
 
+// 加载归因：抽屉未打开或没有客户 ID 时不发请求
 async function load() {
   if (!visible.value || !props.customerId) return
   loading.value = true
@@ -29,6 +33,7 @@ async function load() {
   }
 }
 
+// 客户 ID 或显隐状态变化即重新拉取（immediate 保证首次打开也能加载）
 watch(() => [props.customerId, props.modelValue], load, { immediate: true })
 </script>
 

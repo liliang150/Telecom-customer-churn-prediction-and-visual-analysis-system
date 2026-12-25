@@ -1,11 +1,24 @@
+"""数据预处理：原始 CSV → 可建模数值矩阵，以及字段级数据质量报告。
+
+处理链路：
+1. 列名去空格、丢弃 Excel 导出的 Unnamed 空列、按客户 ID 去重；
+2. 全部特征转数值，无穷大转缺失；
+3. 业务哨兵值 -1（表示“未知/无记录”）按缺失处理，负的天数/费用视为异常也置缺失；
+4. 派生 5 个业务特征（变化率与均值类），供 XGBoost 与前端表单共用；
+5. 缺失值不在这一步填补，而是在训练管道中用中位数 imputer 完成，
+   保证训练、单客户预测、批量预测三处口径完全一致。
+"""
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
 
+# 标识列与监督标签列：建模时必须剔除 ID，并单独取出标签
 ID_COLUMN = "客户ID"
 LABEL_COLUMN = "是否流失"
 
+# 派生特征表：键为模型内使用的英文特征名，值为数据集中对应的原始中文列
+# 两个“百分比变化”列除以 100，把百分数换算成小数比例，便于模型与前端展示统一
 ENGINEERED_FEATURES = {
     "usage_change_rate": "当月使用分钟数与前三个月平均值的百分比变化",
     "monthly_fee_change_rate": "当月费用与前三个月平均值的百分比变化",
@@ -45,13 +58,21 @@ NEGATIVE_INVALID_COLUMNS = frozenset({"当前设备使用天数", "平均月费�
 
 
 def clean_dataframe(frame: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """结构性清洗：统一列名、删空列、去重。
+
+    输入：原始 DataFrame（上传文件或 CSV 读取结果）。
+    输出：(清洗后 DataFrame, 报告)，报告含清洗前后行数、去重条数、缺失值总数与列数。
+    说明：只做行级/列级结构清洗，不做缺失填补与特征派生，避免影响后续建模口径。
+    """
     data = frame.copy()
     data.columns = [str(column).strip() for column in data.columns]
     rows_before = len(data)
+    # 丢弃 pandas 读取 Excel 时生成的 “Unnamed: 3” 一类空列
     data = data.loc[:, ~data.columns.str.match(r"^Unnamed(?::|\s|$)")]
     data = data.dropna(axis=1, how="all")
     duplicates_removed = 0
     if ID_COLUMN in data.columns:
+        # 有客户 ID 时按 ID 去重（保留首次出现），否则按整行去重
         duplicates_removed = int(data[ID_COLUMN].duplicated().sum())
         data = data.drop_duplicates(subset=[ID_COLUMN], keep="first")
     else:
@@ -73,6 +94,10 @@ def _number(value):
 
 
 def _field_profile(series: pd.Series) -> dict:
+    """单字段画像：缺失（含无穷值）、唯一值数、非数值个数、-1 哨兵个数与数值统计。
+
+    非数值与无穷值都会计入 missing，避免下游统计被异常值污染。
+    """
     numeric = pd.to_numeric(series, errors="coerce")
     finite = numeric[np.isfinite(numeric)]
     infinite = int(np.isinf(numeric).sum())
@@ -100,10 +125,21 @@ def _field_profile(series: pd.Series) -> dict:
 
 
 def _dataset_profile(frame: pd.DataFrame) -> dict:
+    """整表画像：逐字段调用 _field_profile，供质量报告表格展示。"""
     return {"row_count": int(len(frame)), "fields": [_field_profile(frame[column]) for column in frame.columns]}
 
 
 def _population_stability_index(train: pd.Series, test: pd.Series) -> float | None:
+    """计算训练集与预测集之间的 PSI（群体稳定性指数），衡量分布漂移。
+
+    算法步骤：
+    1. 以训练集的 10 个分位点（0%、10%…100%）作为分箱边界，首尾改为 ±∞；
+    2. 分别统计训练/预测样本落在各箱的比例作为期望分布与真实分布；
+    3. 比例下限截断到 1e-6 防止除零/取对数发散；
+    4. PSI = Σ (实际比例 - 期望比例) × ln(实际比例 / 期望比例)。
+    返回 None 表示样本过少或训练值几乎恒定，无法计算。
+    经验判读：< 0.1 稳定，0.1–0.25 轻微漂移，≥ 0.25 显著漂移。
+    """
     train_values = pd.to_numeric(train, errors="coerce")
     test_values = pd.to_numeric(test, errors="coerce")
     train_values = train_values[np.isfinite(train_values)].to_numpy(dtype=float)
@@ -123,6 +159,15 @@ def _population_stability_index(train: pd.Series, test: pd.Series) -> float | No
 
 
 def build_quality_report(train: pd.DataFrame, test: pd.DataFrame | None = None) -> dict:
+    """构建训练/预测数据质量报告。
+
+    参数 train：训练集（含标签）；test：预测集，可为 None。
+    输出：
+    - train / test：两表各自的字段画像；
+    - schema：预测集相对训练集缺失/多余的字段与类型不一致字段；
+    - drift：共同数值字段的 PSI 与漂移判定，按 PSI 降序；
+    - drift_note：判读口径说明，直接展示在前端表格上方。
+    """
     train_columns = {column for column in train.columns if column != LABEL_COLUMN}
     if test is None or test.empty:
         return {
@@ -160,6 +205,17 @@ def build_quality_report(train: pd.DataFrame, test: pd.DataFrame | None = None) 
 
 
 def prepare_features(frame: pd.DataFrame) -> pd.DataFrame:
+    """原始记录 → 模型输入特征矩阵。
+
+    输入：含中文原始字段的 DataFrame（训练集、预测集或单客户记录均可）。
+    输出：仅含数值列的 DataFrame，列顺序与训练时一致（批量预测会再按 bundle 重排）。
+    处理步骤：
+    1. 去掉客户 ID 与标签列，丢弃全空列；
+    2. 全部转数值，非数值/无穷值变为缺失；
+    3. 业务哨兵值 -1 与非法负值按缺失处理（见文件顶部常量说明）；
+    4. 追加 ENGINEERED_FEATURES 中的 5 个派生特征（原始列存在时）。
+    注意：本函数不做缺失填补，填补统一交给训练管道中的 SimpleImputer。
+    """
     data = frame.copy()
     data.columns = [str(column).strip() for column in data.columns]
     data = data.loc[:, ~data.columns.str.match(r"^Unnamed(?::|\s|$)")]

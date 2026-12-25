@@ -1,3 +1,8 @@
+"""认证路由：登录、注册、修改密码。
+
+登录限流：同一来源 IP + 用户名在 60 秒窗口内失败满 5 次即返回 429，
+计数保存在进程内存（演示规模足够），登录成功会清空该键。
+"""
 from __future__ import annotations
 
 import re
@@ -18,15 +23,21 @@ ATTEMPT_LIMIT = 5
 ATTEMPT_WINDOW = 60
 _attempts: dict[tuple[str, str], list[float]] = {}
 _attempts_lock = Lock()
+# 用户不存在时也跑一次哈希校验，使“用户名错”和“密码错”的响应耗时接近，避免用户名枚举
 _DUMMY_HASH = hash_password("timing-equalizer")
 
 
 def _attempt_key(request: Request, username: str) -> tuple[str, str]:
+    """限流键：来源 IP + 规范化（去空格、转小写）后的用户名。"""
     host = request.client.host if request.client else "unknown"
     return host, username.strip().lower()
 
 
 def _wait_seconds(key: tuple[str, str], now: float) -> int:
+    """返回还需等待的秒数；0 表示当前未被限制。
+
+    先滑动窗口剔除 60 秒之前的失败记录，再判断是否达到 5 次上限。
+    """
     attempts = _attempts.get(key)
     if not attempts:
         return 0
@@ -37,6 +48,7 @@ def _wait_seconds(key: tuple[str, str], now: float) -> int:
 
 
 def _too_many(seconds: int) -> HTTPException:
+    """构造 429 响应，并在 Retry-After 头中告知前端可重试的秒数。"""
     return HTTPException(
         status_code=429,
         detail=f"登录失败次数过多，请 {seconds} 秒后再试",
@@ -46,6 +58,10 @@ def _too_many(seconds: int) -> HTTPException:
 
 @router.post("/login")
 def login(payload: LoginRequest, request: Request, db=Depends(get_db)):
+    """登录：校验口令并签发 JWT。
+
+    失败次数达到上限返回 429；凭据错误返回 401；成功返回 token、用户名与角色。
+    """
     username = payload.username.strip()
     key = _attempt_key(request, username)
     now = time.monotonic()
@@ -81,6 +97,7 @@ def login(payload: LoginRequest, request: Request, db=Depends(get_db)):
 
 @router.post("/register")
 def register(payload: RegisterRequest, db=Depends(get_db)):
+    """注册普通运营账户（固定 viewer 角色），成功后直接返回登录令牌。"""
     username = payload.username.strip()
     if len(username) < 3:
         raise HTTPException(status_code=400, detail="用户名至少 3 个字符")
@@ -104,6 +121,7 @@ def register(payload: RegisterRequest, db=Depends(get_db)):
 
 @router.post("/password")
 def change_password(payload: PasswordChangeRequest, user=Depends(get_current_user), db=Depends(get_db)):
+    """修改当前登录用户的口令：需验证旧口令，且新旧口令不能相同。"""
     if not verify_password(payload.current_password, user.password_hash):
         raise HTTPException(status_code=400, detail="当前密码不正确")
     if payload.current_password == payload.new_password:

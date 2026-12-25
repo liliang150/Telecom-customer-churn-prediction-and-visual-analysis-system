@@ -1,4 +1,5 @@
 <script setup>
+// 登录/注册页：同一表单在两种模式间切换，登录成功按 redirect 参数跳回原页面。
 import { onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Lock, User } from '@element-plus/icons-vue'
@@ -9,29 +10,36 @@ const REMEMBER_KEY = 'churn_remember_username'
 const router = useRouter()
 const route = useRoute()
 const { login, register } = useAuth()
+// 记住用户名只保存用户名，不保存密码
 const remembered = localStorage.getItem(REMEMBER_KEY) || ''
 const mode = ref('login')
+// 演示环境预填默认管理员账号，方便答辩时直接登录
 const form = reactive({ username: remembered || 'admin', password: 'admin123', confirm: '' })
 const remember = ref(Boolean(remembered))
 const loading = ref(false)
 const error = ref('')
+// 从工作台因 401 跳回时会带 expired=1，提示登录已过期
 const notice = ref(route.query.expired === '1' ? '登录已过期，请重新登录' : '')
 const capsLock = ref(false)
 const usernameRef = ref()
 const passwordRef = ref()
 
+// 用户重新输入时清掉旧错误，避免提示滞留
 watch(() => [form.username, form.password, form.confirm], () => {
   if (error.value) error.value = ''
 })
 
 onMounted(() => {
+  // 桌面端自动聚焦：已填用户名则聚焦密码框
   if (window.innerWidth > 760) (form.username ? passwordRef.value : usernameRef.value)?.focus()
 })
 
+// 检测大写锁定并提示，减少密码输错
 function checkCapsLock(event) {
   capsLock.value = Boolean(event.getModifierState?.('CapsLock'))
 }
 
+// 切换登录/注册模式：清空密码与错误，注册模式下不预填 admin
 function switchMode(next) {
   if (mode.value === next) return
   mode.value = next
@@ -47,6 +55,7 @@ function switchMode(next) {
   }
 }
 
+// 提交：先做前端校验（用户名、密码长度、两次一致），再调用登录或注册接口
 async function submit() {
   if (loading.value) return
   error.value = ''
@@ -76,9 +85,11 @@ async function submit() {
       await register({ username, password: form.password })
     } else {
       await login({ username, password: form.password })
+      // 勾选“记住用户名”时持久化，否则清除
       if (remember.value) localStorage.setItem(REMEMBER_KEY, username)
       else localStorage.removeItem(REMEMBER_KEY)
     }
+    // 只接受站内相对路径，防止 redirect 参数被用于跳转到外部站点
     const redirect = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/') ? route.query.redirect : '/dashboard'
     await router.replace(redirect)
   } catch (err) {

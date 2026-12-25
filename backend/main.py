@@ -1,3 +1,8 @@
+"""应用入口：组装 FastAPI 实例、注册中间件与六组业务路由，并托管前端构建产物。
+
+启动期由 lifespan 完成三件事：加载当前上线模型、读取训练数据行数、打印就绪信息；
+关闭期清理数据缓存并释放数据库连接池。
+"""
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
@@ -25,6 +30,11 @@ from backend.services import (
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    """应用生命周期钩子：yield 之前为启动逻辑，之后为关闭逻辑。
+
+    启动阶段不主动训练模型：模型缺失时只把版本置为 None 并照常启动，
+    前端会通过 /api/health 看到“模型未就绪”，避免首次启动因训练耗时阻塞服务。
+    """
     settings = app.state.settings
     store = app.state.model_store
     try:
@@ -38,7 +48,7 @@ async def lifespan(app: FastAPI):
     print(f"  训练数据：{train_rows} 行  |  数据库：{settings.database_path.name}", flush=True)
     print(f"  服务访问：http://127.0.0.1:8000\n", flush=True)
     yield
-    # shutdown
+    # shutdown：清空 CSV 读取缓存、释放 SQLite 连接池
     try:
         app.state.data_service._read_cached.cache_clear()
     except Exception:
@@ -51,6 +61,11 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
+    """构造应用并挂载所有单例服务。
+
+    所有服务实例统一挂在 app.state 上，路由通过 request.app.state 取用，
+    既避免全局变量，也让测试可以替换服务实现。
+    """
     settings = Settings.from_env()
     app = FastAPI(title="电信客户流失预测与可视化分析系统", version="1.1.0", lifespan=lifespan)
     app.state.settings = settings
@@ -61,7 +76,9 @@ def create_app() -> FastAPI:
     app.state.batch_service = BatchPredictionJobService(app.state.SessionLocal, app.state.model_store)
     app.state.sensitivity_service = SensitivityJobService(app.state.data_service, app.state.model_store)
     app.state.feature_selection_service = FeatureSelectionJobService(app.state.data_service, app.state.model_store)
+    # 响应体超过 1KB 自动 gzip，压缩批量预测列表等大 JSON
     app.add_middleware(GZipMiddleware, minimum_size=1024)
+    # 开发态前端跑在 Vite 5173 端口，需放行跨域；生产态由下方静态托管同源访问
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -76,12 +93,18 @@ def create_app() -> FastAPI:
     app.include_router(analysis.router)
     app.include_router(system.router)
 
+    # 模型未就绪统一转成 409，前端据此提示“请先训练模型”
     @app.exception_handler(ModelNotReadyError)
     async def model_not_ready(_: Request, exc: ModelNotReadyError):
         return JSONResponse(status_code=409, content={"detail": str(exc)})
 
     @app.get("/api/health")
     def health(request: Request):
+        """健康检查：数据库连通性 + 当前模型是否可加载。
+
+        任一项失败时 status 为 degraded，但接口仍返回 200，
+        便于前端在顶部状态栏提示而不阻塞页面加载。
+        """
         database_ok = False
         try:
             with request.app.state.engine.connect() as connection:
@@ -103,6 +126,7 @@ def create_app() -> FastAPI:
             }
         )
 
+    # 前端已构建时由后端托管：/assets 走静态文件，其余路径回退到 index.html 交给 vue-router
     if settings.frontend_dist.is_dir():
         assets = settings.frontend_dist / "assets"
         if assets.is_dir():
@@ -110,6 +134,7 @@ def create_app() -> FastAPI:
 
         @app.get("/{full_path:path}", include_in_schema=False)
         def spa(full_path: str):
+            # 未匹配到的 /api/* 必须返回 404，避免被单页应用吞掉后返回 HTML
             if full_path.startswith("api/"):
                 return JSONResponse(status_code=404, content={"detail": "接口不存在"})
             index = settings.frontend_dist / "index.html"

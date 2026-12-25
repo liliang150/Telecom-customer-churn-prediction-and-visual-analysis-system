@@ -1,4 +1,6 @@
 <script setup>
+// 通用 ECharts 容器：封装实例创建/销毁、尺寸自适应、配置更新与加载/空/错误状态。
+// 页面只需传入 option，无需关心 echarts.init 与 resize 细节。
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts'
 import { CHART_THEME, registerChurnTheme } from '../utils/chartTheme'
@@ -6,11 +8,14 @@ import { CHART_THEME, registerChurnTheme } from '../utils/chartTheme'
 registerChurnTheme(echarts)
 
 const props = defineProps({
+  // 完整的 ECharts option；深度监听变化后整体替换
   option: { type: Object, required: true },
+  // 容器高度（CSS 值），默认 320px
   height: { type: String, default: '320px' },
   loading: Boolean,
   error: { type: String, default: '' },
   empty: Boolean,
+  // 无障碍读屏用的图表描述
   ariaLabel: { type: String, default: '数据图表' },
 })
 
@@ -18,8 +23,10 @@ const container = ref(null)
 let chart
 let observer
 let frame
+// 尊重系统“减少动态效果”设置，开启时关闭入场动画
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
+// 渲染：错误或空数据时清空画布；否则整体替换 option（notMerge=true，避免残留旧系列）
 function render() {
   if (!chart) return
   if (props.error || props.empty) {
@@ -29,6 +36,7 @@ function render() {
   chart.setOption({ ...props.option, animation: !reducedMotion, animationDuration: 260, animationEasing: 'cubicOut' }, true)
 }
 
+// 尺寸变化时用 requestAnimationFrame 合并多次 resize，避免频繁重绘
 function resize() {
   cancelAnimationFrame(frame)
   frame = requestAnimationFrame(() => chart?.resize())
@@ -37,6 +45,7 @@ function resize() {
 onMounted(async () => {
   await nextTick()
   chart = echarts.init(container.value, CHART_THEME, { renderer: 'canvas' })
+  // 监听容器尺寸（侧边栏折叠、响应式布局变化）自动调整画布
   observer = new ResizeObserver(resize)
   observer.observe(container.value)
   render()
@@ -45,6 +54,7 @@ onMounted(async () => {
 watch(() => props.option, render, { deep: true })
 watch(() => [props.error, props.empty], render)
 
+// 卸载时清理动画帧、尺寸监听与图表实例，防止内存泄漏
 onBeforeUnmount(() => {
   cancelAnimationFrame(frame)
   observer?.disconnect()

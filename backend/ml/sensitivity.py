@@ -1,3 +1,10 @@
+"""参数敏感性实验：只改变 XGBoost 最大树深，观察模型表现与耗时变化。
+
+控制变量设计：
+- 数据拆分（50% 拟合 / 25% 校准 / 25% 内部验证，分层 + random_state=42）与主训练完全一致；
+- 其余超参数、Sigmoid 校准与阈值优化规则保持不变；
+- 指标统一取自内部验证集，因此不同树深之间的差异只来自模型复杂度。
+"""
 from __future__ import annotations
 
 import time
@@ -15,6 +22,15 @@ DEFAULT_DEPTHS = (6, 8, 10, 12, 14, 16)
 
 
 def evaluate_depth_sensitivity(frame: pd.DataFrame, depths=DEFAULT_DEPTHS, quick: bool = False, progress=None) -> dict:
+    """遍历树深取值，逐档训练、校准、选阈值并评估。
+
+    参数：
+    - frame：训练数据；
+    - depths：待比较的最大树深列表，默认 6–16；
+    - quick：True 时用少量树快速跑通；
+    - progress：可选回调 progress(已完成档数, 总档数, 当前树深)，用于前端进度展示。
+    返回：每档的 AUC/PR-AUC/Recall/Precision/F1/KS/Brier/阈值/训练秒数，以及实验口径说明。
+    """
     cleaned, _ = clean_dataframe(frame)
     labels = pd.to_numeric(cleaned[LABEL_COLUMN], errors="raise").astype(int)
     features = prepare_features(cleaned)

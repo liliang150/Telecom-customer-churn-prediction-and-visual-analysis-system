@@ -1,4 +1,13 @@
+"""风险分级与挽留建议。
+
+风险阈值 0.4 / 0.7 与训练元数据 risk_thresholds、前端 utils/format.js 的 riskLevel
+保持一致；如需调整必须三处同步，否则会出现前后端分级不一致。
+"""
+from __future__ import annotations
+
+
 def risk_level(probability: float) -> str:
+    """按校准后概率归档：≥0.7 高风险，≥0.4 中风险，其余低风险。"""
     if probability >= 0.7:
         return "高风险"
     if probability >= 0.4:
@@ -7,6 +16,12 @@ def risk_level(probability: float) -> str:
 
 
 def _actionable_feature(item: dict) -> tuple[str, str] | None:
+    """把一条 SHAP 归因翻译成“可解释原因 + 可执行动作”。
+
+    按特征名关键词归类到客服、掉线、费用、用量、设备五类业务动作；
+    百分比类特征乘以 100 后带 % 展示，数值类保留两位小数。
+    无法归类时返回 None，由调用方跳过，避免生成空泛建议。
+    """
     name = str(item.get("feature", ""))
     label = name
     unit = ""
@@ -52,6 +67,16 @@ def _actionable_feature(item: dict) -> tuple[str, str] | None:
 
 
 def retention_advice(probability: float, top_features: list[dict]) -> str:
+    """根据概率等级与 SHAP 方向生成中文挽留建议。
+
+    输入：
+    - probability：校准后流失概率；
+    - top_features：[{feature, feature_value, shap_value}]，按 |SHAP| 降序。
+    规则：
+    - SHAP > 0 视为推高流失的因素，作为“风险原因 + 建议动作”；
+    - SHAP < 0 视为保护因素，仅在低风险或结尾处点明以维持体验；
+    - 高风险用“优先挽留”，中风险用“主动关注”措辞，低风险给出保持类建议。
+    """
     level = risk_level(probability)
     positive = [item for item in top_features if item.get("shap_value", 0) > 0]
     negative = [item for item in top_features if item.get("shap_value", 0) < 0]

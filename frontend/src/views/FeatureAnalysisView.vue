@@ -1,4 +1,6 @@
 <script setup>
+// 特征分析页：基于当前上线模型的 SHAP 解释产物，展示
+// 全局特征重要性（平均 |SHAP|）、Top12 特征蜂群图与单特征依赖散点图。
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Refresh } from '@element-plus/icons-vue'
 import { analysisApi } from '../api'
@@ -15,10 +17,12 @@ const dependencyFeature = ref('')
 const dependencyLoading = ref(false)
 const dependencyError = ref('')
 const data = ref({ global: [], swarm: [] })
+// 加载全局重要性与蜂群图数据；依赖图单独请求，互不阻塞
 async function load() {
   loading.value = true; error.value = ''
   try { data.value = await analysisApi.features() } catch (err) { error.value = getErrorMessage(err) } finally { loading.value = false }
 }
+// 加载指定特征（为空则后端默认取重要性第一名）的依赖数据
 async function loadDependency(feature) {
   dependencyLoading.value = true
   dependencyError.value = ''
@@ -32,6 +36,7 @@ async function loadDependency(feature) {
     dependencyLoading.value = false
   }
 }
+// 模型切换后解释产物随之变化，需要同时刷新全局图与依赖图
 function handleModelUpdated() {
   load()
   loadDependency()
@@ -43,6 +48,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => window.removeEventListener('model:updated', handleModelUpdated))
 
+// 全局重要性条形图：后端按降序返回，这里 reverse 后配合类目轴从下往上绘制
 const globalOption = computed(() => {
   const items = [...(data.value.global || [])].reverse()
   return {
@@ -53,6 +59,8 @@ const globalOption = computed(() => {
     series: [{ type: 'bar', data: items.map((item) => item.importance), barMaxWidth: 15, itemStyle: { color: '#477dbb', borderRadius: [0, 3, 3, 0] }, label: { show: true, position: 'right', color: '#657786', fontSize: 9, formatter: ({ value }) => formatNumber(value, 3) } }],
   }
 })
+// 蜂群图：横轴 SHAP（正负表示推高/降低），纵向用确定性的小幅抖动错开重叠点，
+// 颜色 = 该特征取值在其自身 5%–95% 分位区间内的相对位置（见 swarmColor.js）
 const swarmOption = computed(() => {
   const names = (data.value.global || []).slice(0, 12).map((item) => item.feature)
   const swarm = (data.value.swarm || []).filter((item) => names.includes(item.feature))
@@ -66,6 +74,7 @@ const swarmOption = computed(() => {
     series: [{ type: 'scatter', data: points, symbolSize: 6, itemStyle: { opacity: .58 }, emphasis: { scale: 1.8, itemStyle: { opacity: 1 } }, markLine: { silent: true, symbol: 'none', lineStyle: { color: '#8b99a4', type: 'solid', width: 1 }, label: { show: false }, data: [{ xAxis: 0 }] } }],
   }
 })
+// 特征依赖图：过滤掉缺失取值，红点表示该样本此特征推高流失，蓝点表示降低
 const dependencyOption = computed(() => {
   const points = (dependency.value?.points || []).filter((item) => item.value !== null)
   return {

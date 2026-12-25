@@ -1,9 +1,14 @@
+// ECharts 统一视觉主题：字体、风险配色、轴线与提示框样式。
+// 各页面通过 registerChurnTheme 注册一次后，EChart.vue 以 'churn' 主题初始化图表，
+// 避免每个图重复配置颜色与字号。
 const FONT_FAMILY = '"Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, -apple-system, sans-serif'
 
 export const CHART_THEME = 'churn'
 
+// 风险等级配色：低风险灰蓝、中风险琥珀、高风险红，与全站标签颜色一致
 export const LEVEL_COLORS = Object.freeze({ low: '#8ba5b7', medium: '#d49b3e', high: '#d94b4b' })
 
+// 业务语义配色：primary=主模型，baseline=逻辑回归基线，positive=推高流失，negative=降低流失
 export const SERIES_COLORS = Object.freeze({
   primary: '#2563c7',
   baseline: '#9a6eaa',
@@ -20,6 +25,7 @@ export const AXIS_COLORS = Object.freeze({
   name: '#657786',
 })
 
+/** 向 ECharts 注册名为 churn 的主题（重复调用会覆盖同名主题，无副作用）。 */
 export function registerChurnTheme(echarts) {
   echarts.registerTheme(CHART_THEME, {
     color: ['#2563c7', '#d49b3e', '#d94b4b', '#477dbb', '#9a6eaa', '#5c8f7f', '#8ba5b7'],

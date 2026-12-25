@@ -1,3 +1,8 @@
+"""模型评估摘要导出：把版本元数据、解释性评估与敏感性实验拼成 Markdown 文档。
+
+生成的内容直接对应论文“模型评估”章节可引用的表格：
+指标对比、混淆矩阵、交叉验证、解释性评估、参数敏感性，末尾附口径与使用限制说明。
+"""
 from __future__ import annotations
 
 
@@ -20,6 +25,14 @@ def _percent(value, digits: int = 2) -> str:
 
 
 def build_evaluation_report(metadata: dict, explainability: dict | None = None, sensitivity: dict | None = None) -> str:
+    """拼装 Markdown 格式的评估摘要。
+
+    参数：
+    - metadata：模型版本元数据（指标、划分、阈值、校准等）；
+    - explainability：解释性评估结果，缺省时跳过该节；
+    - sensitivity：最近一次参数敏感性实验结果，缺省时跳过该节。
+    返回：Markdown 文本，由 /api/model/evaluation-report 以附件形式下载。
+    """
     lines: list[str] = ["# 模型评估摘要", ""]
     lines.append(f"- 模型版本：`{metadata.get('version', '—')}`")
     lines.append(f"- 模型名称：{metadata.get('model_name', 'XGBoost')}")

@@ -1,4 +1,5 @@
 <script setup>
+// 页面标题栏：统一各业务页的大标题、说明文字与右侧操作区（slot: actions）。
 defineProps({ title: String, description: String })
 </script>
 

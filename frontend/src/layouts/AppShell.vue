@@ -1,4 +1,6 @@
 <script setup>
+// 全局布局壳：左侧导航 + 顶部状态栏 + 内容区（router-view），
+// 同时负责健康检查轮询、登录态失效跳转、修改密码与退出登录。
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -13,7 +15,9 @@ const route = useRoute()
 const router = useRouter()
 const { state, logout } = useAuth()
 const mobileOpen = ref(false)
+// 健康状态：status 为 ok/degraded，model_available 决定顶栏是否显示“模型已就绪”
 const health = ref({ status: 'degraded', model_available: false, model_version: null })
+// 导航项与路由一一对应，icon 使用 Element Plus 图标组件
 const navItems = [
   { path: '/dashboard', label: '风险总览', icon: DataAnalysis },
   { path: '/customers', label: '重点客户', icon: UserFilled },
@@ -25,6 +29,7 @@ const navItems = [
 const pageTitle = computed(() => route.meta.title || '工作台')
 let timer
 
+// 拉取 /api/health：失败时整体降级为 degraded，不打断页面使用
 async function loadHealth() {
   try { health.value = await authApi.health() } catch { health.value = { status: 'degraded' } }
 }
@@ -34,6 +39,7 @@ function handleLogout() {
   router.replace('/login')
 }
 
+// 任意接口返回 401 时由 http.js 广播，这里统一清会话并带 redirect 回登录页
 function handleUnauthorized() {
   logout()
   if (route.path !== '/login') router.replace({ path: '/login', query: { redirect: route.fullPath, expired: '1' } })
@@ -53,6 +59,7 @@ function openPasswordDialog() {
   passwordOpen.value = true
 }
 
+// 修改密码：前端先做非空、长度、一致性与“新旧不同”校验，再提交后端
 async function submitPassword() {
   if (passwordSaving.value) return
   const { current, next, confirm } = passwordForm.value
@@ -74,8 +81,10 @@ async function submitPassword() {
 
 onMounted(() => {
   loadHealth()
+  // 每 60 秒刷新一次健康状态，模型训练上线后顶栏可自动变为“已就绪”
   timer = window.setInterval(loadHealth, 60000)
   window.addEventListener('auth:unauthorized', handleUnauthorized)
+  // 模型切换/训练完成后由页面广播 model:updated，立即刷新健康状态
   window.addEventListener('model:updated', loadHealth)
 })
 onBeforeUnmount(() => {

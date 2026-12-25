@@ -1,3 +1,4 @@
+"""系统信息路由：运行时环境、当前模型与数据版本、依赖版本与功能模块清单。"""
 from __future__ import annotations
 
 import platform
@@ -21,6 +22,7 @@ MODULES = [
 
 
 def _version(module_name: str) -> str | None:
+    """读取依赖包版本；未安装时返回 None，由前端显示“未安装”。"""
     try:
         module = __import__(module_name)
     except ImportError:
@@ -30,6 +32,11 @@ def _version(module_name: str) -> str | None:
 
 @router.get("/info")
 def info(request: Request, _=Depends(get_current_user)):
+    """汇总系统信息。
+
+    模型信息整体包在 try 中：未上线模型时返回 model=None，页面仍可展示环境与依赖，
+    不至于因模型缺失导致“系统信息”页整体报错。
+    """
     app = request.app
     store = app.state.model_store
     model = None

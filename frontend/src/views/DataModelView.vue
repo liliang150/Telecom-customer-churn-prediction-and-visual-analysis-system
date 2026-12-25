@@ -1,4 +1,8 @@
 <script setup>
+// 数据与模型页（两个标签页）：
+// - 数据资产：训练/预测数据规模、标签分布、EDA、字段级质量与 PSI 漂移、数据版本与两阶段上传；
+// - 模型评估与版本：候选模型训练、核心指标对比、ROC/PR/阈值曲线、混淆矩阵、交叉验证、
+//   解释性评估、参数敏感性、Lasso 特征筛选，以及模型版本切换与删除（管理员操作）。
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
@@ -9,6 +13,7 @@ import { useAuth } from '../stores/auth'
 import PageHeader from '../components/PageHeader.vue'
 import EChart from '../components/EChart.vue'
 
+// isAdmin 决定训练、切换版本、上传数据等按钮是否可见
 const { isAdmin } = useAuth()
 const activeTab = ref('data')
 const overview = ref(null)
@@ -21,6 +26,7 @@ const modelError = ref('')
 const training = ref(false)
 const activating = ref('')
 const deleting = ref('')
+// candidate 为刚训练完成、尚未上线的候选模型结果，用于与当前上线模型对比
 const candidate = ref(null)
 const explainability = ref(null)
 const explainLoading = ref(false)
@@ -29,10 +35,12 @@ const thresholdLoading = ref(false)
 const thresholdError = ref('')
 const sensitivity = ref(null)
 const sensitivityRunning = ref(false)
+// 敏感性实验进度：共 6 个树深档位
 const sensitivityProgress = ref({ completed: 0, total: 6, current_depth: null })
 const exportingReport = ref(false)
 const featureSelection = ref(null)
 const featureSelectionRunning = ref(false)
+// 特征筛选实验进度：2 个 Lasso 强度 + 1 个全特征基线
 const featureSelectionProgress = ref({ completed: 0, total: 3, current_label: null })
 const eda = ref(null)
 const edaLoading = ref(false)
@@ -42,10 +50,13 @@ const uploadFile = ref(null)
 const uploadInput = ref(null)
 const uploadLoading = ref(false)
 const confirming = ref(false)
+// stagedUpload 为已校验通过、等待确认的暂存数据（确认前不替换生效数据）
 const stagedUpload = ref(null)
 const activatingData = ref('')
+// 质量报告可在训练集与预测集之间切换查看
 const qualityDataset = ref('train')
 let trainingTimer
+// 指标表格行定义：key 对应后端 metrics.xgboost / metrics.logistic_regression 中的字段
 const metricRows = [
   { key: 'auc', label: 'AUC', note: '越高越好' },
   { key: 'pr_auc', label: 'PR-AUC', note: '越高越好' },
@@ -56,6 +67,7 @@ const metricRows = [
   { key: 'brier', label: 'Brier', note: '越低越好' },
 ]
 
+// 并行加载数据概览与数据版本列表
 async function loadOverview() {
   dataLoading.value = true; dataError.value = ''
   try {
@@ -64,6 +76,7 @@ async function loadOverview() {
     dataVersions.value = versionItems
   } catch (err) { dataError.value = getErrorMessage(err) } finally { dataLoading.value = false }
 }
+// EDA 失败属于次要信息，出错时置空即可，不阻塞整个数据资产页
 async function loadEda() {
   edaLoading.value = true
   try {
@@ -75,6 +88,7 @@ async function loadEda() {
     edaLoading.value = false
   }
 }
+// 加载模型元数据与版本列表；阈值曲线依赖模型版本，随后单独加载
 async function loadModel() {
   modelLoading.value = true; modelError.value = ''
   try {
@@ -84,6 +98,7 @@ async function loadModel() {
     loadThresholdCurve()
   } catch (err) { modelError.value = getErrorMessage(err) } finally { modelLoading.value = false }
 }
+// 阈值曲线由后端按（模型版本, 数据版本）缓存，切换版本后首次获取会重新计算
 async function loadThresholdCurve() {
   thresholdLoading.value = true; thresholdError.value = ''
   try {
@@ -108,6 +123,7 @@ async function loadSensitivity() {
     sensitivity.value = null
   }
 }
+// 轮询敏感性实验：每 1.5 秒查询一次，成功后直接使用任务返回的结果
 async function waitSensitivity(jobId) {
   for (;;) {
     const job = await modelApi.sensitivityStatus(jobId)
@@ -141,6 +157,7 @@ async function loadFeatureSelection() {
     featureSelection.value = null
   }
 }
+// 轮询特征筛选实验：与敏感性实验同一套“提交 + 轮询”模式
 async function waitFeatureSelection(jobId) {
   for (;;) {
     const job = await modelApi.featureSelectionStatus(jobId)
@@ -167,6 +184,7 @@ async function runFeatureSelectionExperiment() {
     featureSelectionRunning.value = false
   }
 }
+// 导出 Markdown 评估摘要：blob → 临时下载链接 → 释放对象 URL
 async function exportReport() {
   exportingReport.value = true
   try {
@@ -186,6 +204,8 @@ async function exportReport() {
     exportingReport.value = false
   }
 }
+// 训练轮询：queued/running 时每 0.8 秒继续查询，成功后写入 candidate 并刷新版本列表；
+// 注意不会自动上线，需用户点击“确认上线此候选模型”。
 async function pollTraining(jobId) {
   try {
     const job = await modelApi.trainingStatus(jobId)
@@ -206,6 +226,7 @@ async function pollTraining(jobId) {
     ElMessage.error(getErrorMessage(err))
   }
 }
+// 开始训练：确认后提交任务，立即进入轮询
 async function train() {
   try { await ElMessageBox.confirm(`将使用当前训练数据“${trainingDataName.value}”训练候选模型，当前上线模型不受影响。是否继续？`, '训练候选模型', { confirmButtonText: '开始训练', cancelButtonText: '取消', type: 'info', customStyle: { width: '420px' } }) } catch { return }
   training.value = true
@@ -222,6 +243,7 @@ function selectUploadFile(event) {
   uploadFile.value = event.target.files?.[0] || null
   stagedUpload.value = null
 }
+// 数据上传第一步：只做校验与暂存，返回清洗报告与预览，不替换生效数据
 async function uploadData() {
   if (!uploadFile.value) {
     ElMessage.warning('请先选择 CSV 或 Excel 文件')
@@ -233,6 +255,7 @@ async function uploadData() {
     ElMessage.success('文件校验通过，请核对预览后确认替换')
   } catch (err) { ElMessage.error(getErrorMessage(err)) } finally { uploadLoading.value = false }
 }
+// 数据上传第二步：确认后生成数据版本、替换生效文件并广播 data:updated
 async function confirmDataUpload() {
   try { await ElMessageBox.confirm('确认后将替换当前活动数据，并保存可追溯的数据版本。是否继续？', '确认替换数据', { confirmButtonText: '确认替换', cancelButtonText: '取消', type: 'warning' }) } catch { return }
   confirming.value = true
@@ -246,6 +269,7 @@ async function confirmDataUpload() {
     window.dispatchEvent(new CustomEvent('data:updated'))
   } catch (err) { ElMessage.error(getErrorMessage(err)) } finally { confirming.value = false }
 }
+// 恢复历史数据版本：仅替换该版本对应的 train.csv 或 test.csv
 async function restoreDataVersion(row) {
   const name = row.kind === 'train' ? '训练数据' : '预测数据'
   try { await ElMessageBox.confirm(`将恢复${name}版本 ${row.version}，仅替换对应的 ${row.kind === 'train' ? 'train.csv' : 'test.csv'}，当前模型版本不受影响。`, '恢复数据版本', { confirmButtonText: '恢复', cancelButtonText: '取消', type: 'warning' }) } catch { return }
@@ -257,6 +281,7 @@ async function restoreDataVersion(row) {
     window.dispatchEvent(new CustomEvent('data:updated'))
   } catch (err) { ElMessage.error(getErrorMessage(err)) } finally { activatingData.value = '' }
 }
+// 切换上线模型：成功后刷新评估与解释性数据，并广播 model:updated 通知其他页面
 async function activate(row) {
   activating.value = row.version
   try {
@@ -268,6 +293,7 @@ async function activate(row) {
     window.dispatchEvent(new CustomEvent('model:updated'))
   } catch (err) { ElMessage.error(getErrorMessage(err)) } finally { activating.value = '' }
 }
+// 删除模型版本：上线版本由后端拦截（409），历史预测结果不受影响
 async function deleteVersion(row) {
   try {
     await ElMessageBox.confirm(`将永久删除模型 ${row.version}，已有预测结果不受影响。是否继续？`, '删除模型版本', {
@@ -282,17 +308,21 @@ async function deleteVersion(row) {
     await loadModel()
   } catch (err) { ElMessage.error(getErrorMessage(err)) } finally { deleting.value = '' }
 }
+// 页面挂载时并行拉取六个数据源；任一失败由各函数内部降级，不影响其他板块
 onMounted(() => { loadOverview(); loadModel(); loadExplainability(); loadSensitivity(); loadEda(); loadFeatureSelection() })
 onBeforeUnmount(() => window.clearTimeout(trainingTimer))
 
+// 预览表只展示前 10 列，避免 69 列原始字段把表格撑爆
 const previewColumns = computed(() => overview.value?.preview?.length ? Object.keys(overview.value.preview[0]).slice(0, 10) : [])
 const stagedColumns = computed(() => stagedUpload.value?.preview?.length ? Object.keys(stagedUpload.value.preview[0]).slice(0, 10) : [])
 const qualityFields = computed(() => overview.value?.quality_report?.[qualityDataset.value]?.fields || [])
 const qualityDrift = computed(() => overview.value?.quality_report?.drift || [])
+// 解释性评估按“低→高”固定顺序展示已有分组
 const explainRiskGroups = computed(() => {
   const groups = explainability.value?.risk_groups || {}
   return ['低风险', '中风险', '高风险'].filter((level) => groups[level]).map((level) => ({ level, ...groups[level] }))
 })
+// 敏感性折线：横轴最大树深，纵轴内部验证集 AUC
 const sensitivityOption = computed(() => {
   const items = sensitivity.value?.results || []
   return {
@@ -316,10 +346,12 @@ const sensitivityOption = computed(() => {
     series: [{ type: 'line', smooth: true, symbolSize: 7, data: items.map((item) => item.auc), lineStyle: { width: 2.5, color: '#2563c7' }, itemStyle: { color: '#2563c7' }, areaStyle: { color: 'rgba(37,99,199,.08)' } }],
   }
 })
+// 当前选中的 EDA 特征明细（含相关系数、缺失率与分箱流失率）
 const edaSelectedFeature = computed(() => {
   const items = eda.value?.features || []
   return items.find((item) => item.feature === edaFeature.value) || items[0] || null
 })
+// EDA 相关性条形图：正相关红、负相关蓝，reverse 让第一名显示在最上方
 const edaCorrelationOption = computed(() => {
   const items = [...(eda.value?.features || [])].reverse()
   return {
@@ -337,6 +369,7 @@ const edaCorrelationOption = computed(() => {
     series: [{ type: 'bar', barMaxWidth: 15, data: items.map((item) => ({ value: item.correlation, itemStyle: { color: item.correlation >= 0 ? '#d94b4b' : '#367bc5', borderRadius: [0, 3, 3, 0] } })) }],
   }
 })
+// 特征间相关矩阵热力图：为节省横向空间，坐标轴标签超长时截断加省略号
 const edaHeatmapOption = computed(() => {
   const matrix = eda.value?.correlation || { features: [], matrix: [] }
   const names = matrix.features || []
@@ -351,6 +384,7 @@ const edaHeatmapOption = computed(() => {
     series: [{ type: 'heatmap', data: (matrix.matrix || []).flatMap((row, i) => row.map((value, j) => [j, i, value])), label: { show: false }, emphasis: { itemStyle: { shadowBlur: 6, shadowColor: 'rgba(0,0,0,.2)' } } }],
   }
 })
+// 分箱流失率：柱高为该特征的每段流失率，虚线为整体流失率基准
 const edaBinOption = computed(() => {
   const bins = edaSelectedFeature.value?.bins || []
   const overall = eda.value?.churn_rate
@@ -375,12 +409,14 @@ const edaBinOption = computed(() => {
     }],
   }
 })
+// 训练数据来源文件名：根据当前生效数据版本查找其原始上传文件名
 const trainingDataName = computed(() => {
   const currentVersion = dataVersions.value.find(
     (item) => item.version === overview.value?.data_version && item.kind === 'train',
   )
   return displaySourceName(currentVersion?.source_file)
 })
+// 训练/预测数据规模对比：无预测数据时退化为只展示 train.csv 的单行条形图
 const splitOption = computed(() => {
   const hasTest = overview.value?.test_available
   if (!hasTest) {
@@ -400,6 +436,7 @@ const splitOption = computed(() => {
     series: [{ type: 'bar', barWidth: 28, data: [{ value: overview.value?.train_rows || 0, itemStyle: { color: '#2f659f' } }, { value: overview.value?.test_rows || 0, itemStyle: { color: '#9aafbf' } }], itemStyle: { borderRadius: [0, 4, 4, 0] }, label: { show: true, position: 'right', color: '#536776', fontSize: 11, formatter: ({ value }) => `${formatNumber(value)} 行` } }],
   }
 })
+// 训练集标签分布：0=未流失，1=已流失
 const labelOption = computed(() => {
   const distribution = overview.value?.label_distribution || {}
   return {
@@ -409,6 +446,7 @@ const labelOption = computed(() => {
     series: [{ type: 'pie', radius: ['48%', '70%'], center: ['50%', '42%'], itemStyle: { borderColor: '#fffefb', borderWidth: 3 }, label: { show: false }, data: [{ name: '未流失（0）', value: distribution['0'] || 0 }, { name: '已流失（1）', value: distribution['1'] || 0 }] }],
   }
 })
+// ROC / PR 曲线的公共构造函数：同时绘制 XGBoost 与逻辑回归，ROC 额外加一条随机基线
 function curveOption(key, xName, yName, diagonal = false) {
   const xgboost = metadata.value?.metrics?.xgboost?.[key] || []
   const logistic = metadata.value?.metrics?.logistic_regression?.[key] || []
@@ -428,6 +466,7 @@ function curveOption(key, xName, yName, diagonal = false) {
 }
 const rocOption = computed(() => curveOption('roc_curve', '假阳性率 FPR', '真正率 TPR', true))
 const prOption = computed(() => curveOption('pr_curve', '召回率 Recall', '精确率 Precision'))
+// 阈值权衡曲线：三条线分别为召回率、精确率、F1，虚线标出当前生效阈值
 const thresholdOption = computed(() => {
   const points = thresholdCurve.value?.points || []
   const selected = thresholdCurve.value?.selected?.threshold
@@ -456,6 +495,7 @@ const thresholdOption = computed(() => {
     ],
   }
 })
+// 交叉验证结果：只展示实际存在的模型，避免旧版本缺少某模型时报错
 const cvModels = computed(() => {
   const cv = metadata.value?.cross_validation || {}
   return [

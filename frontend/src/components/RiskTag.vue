@@ -1,9 +1,12 @@
 <script setup>
+// 风险等级标签：把“低风险/中风险/高风险”映射为固定的标签配色。
+// 分级文案由后端返回，前端只负责展示，不重复做阈值判断。
 import { computed } from 'vue'
 import { riskTagType } from '../utils/format'
 
 const props = defineProps({ level: { type: String, default: '未知' } })
 
+// tone 用于附加 CSS 类（tone-low / tone-medium / tone-high），实现自定义底色与文字色
 const tone = computed(() => ({ 低风险: 'low', 中风险: 'medium', 高风险: 'high' }[props.level] || 'unknown'))
 </script>
 

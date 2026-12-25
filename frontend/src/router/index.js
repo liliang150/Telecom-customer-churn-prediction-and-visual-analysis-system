@@ -1,8 +1,12 @@
+// 路由表与全局守卫。
+// 业务页面全部懒加载，首屏只加载登录页或当前页面的代码块；
+// 未登录访问任意业务页会被重定向到登录页，并携带 redirect 以便登录后跳回。
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuth } from '../stores/auth'
 
 const routes = [
   { path: '/login', name: 'login', component: () => import('../views/LoginView.vue'), meta: { title: '登录' } },
+  // AppShell 为带侧边栏/顶栏的布局壳，六个业务页面作为其子路由渲染在内容区
   {
     path: '/',
     component: () => import('../layouts/AppShell.vue'),
@@ -16,6 +20,7 @@ const routes = [
       { path: 'system', name: 'system', component: () => import('../views/SystemInfoView.vue'), meta: { title: '系统信息' } },
     ],
   },
+  // 未知路径统一回到总览页
   { path: '/:pathMatch(.*)*', redirect: '/dashboard' },
 ]
 
@@ -27,10 +32,13 @@ const router = createRouter({
 
 router.beforeEach((to) => {
   const { isAuthenticated } = useAuth()
+  // 未登录访问业务页：带上原目标路径去登录
   if (to.path !== '/login' && !isAuthenticated.value) {
     return { path: '/login', query: { redirect: to.fullPath } }
   }
+  // 已登录再访问登录页：直接进入工作台
   if (to.path === '/login' && isAuthenticated.value) return '/dashboard'
+  // 路由 meta.title 作为浏览器标题后缀
   document.title = `${to.meta.title || '工作台'} · 客户流失智能运营平台`
   return true
 })

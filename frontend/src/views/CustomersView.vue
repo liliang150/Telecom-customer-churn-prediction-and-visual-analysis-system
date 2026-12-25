@@ -1,4 +1,6 @@
 <script setup>
+// 重点客户页：按风险等级、区域、最低月费、客户 ID 组合筛选当前预测范围内的客户，
+// 结果按流失概率降序分页展示，可点击某行查看 SHAP 归因。
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { Refresh, Search } from '@element-plus/icons-vue'
@@ -13,27 +15,32 @@ const route = useRoute()
 const loading = ref(false)
 const error = ref('')
 const result = ref({ items: [], total: 0, distribution: {}, regions: [] })
+// 筛选条件直接对应后端 /api/analysis/risk 的查询参数
 const filters = reactive({ risk_level: '', region: '', min_fee: null, customer_id: '', page: 1, page_size: 20 })
 const drawerOpen = ref(false)
 const selectedCustomer = ref('')
 
+// 加载列表：过滤掉空值参数，避免把 "" / null 传给后端导致类型错误
 async function load() {
   loading.value = true
   error.value = ''
   const params = Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== '' && value !== null && value !== undefined))
   try { result.value = await analysisApi.risk(params) } catch (err) { error.value = getErrorMessage(err) } finally { loading.value = false }
 }
+// 应用筛选时回到第一页，避免停留在超出结果范围的页码
 function applyFilters() { filters.page = 1; load() }
 function resetFilters() { Object.assign(filters, { risk_level: '', region: '', min_fee: null, customer_id: '', page: 1, page_size: 20 }); load() }
 function openShap(row) { selectedCustomer.value = row.customer_id; drawerOpen.value = true }
 
 onMounted(() => {
+  // 支持从总览页“全部客户”跳转时带 customer_id，直接定位并打开归因抽屉
   if (route.query.customer_id) {
     filters.customer_id = String(route.query.customer_id)
     selectedCustomer.value = filters.customer_id
     drawerOpen.value = true
   }
   load()
+  // 新的批量/单客户预测完成后自动刷新名单
   window.addEventListener('prediction:updated', load)
 })
 onBeforeUnmount(() => window.removeEventListener('prediction:updated', load))

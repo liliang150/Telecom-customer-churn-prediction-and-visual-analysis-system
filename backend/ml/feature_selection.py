@@ -1,3 +1,9 @@
+"""Lasso（L1 逻辑回归）特征筛选实验：比较全特征基线与不同正则强度下的子集表现。
+
+防泄漏设计：特征选择只在拟合集上进行，校准集与内部验证集不参与筛选；
+筛选后的子集与基线共用同一套数据拆分、Sigmoid 校准与阈值优化规则，
+因此指标差异可归因于“是否筛掉特征”，而非流程差异。
+"""
 from __future__ import annotations
 
 import time
@@ -19,6 +25,10 @@ METRIC_KEYS = ("auc", "pr_auc", "recall", "precision", "f1", "ks", "brier")
 
 
 def _evaluate(fit_x, calibration_x, validation_x, fit_y, calibration_y, validation_y, quick: bool) -> dict:
+    """在给定特征子集上跑一遍完整流程：训练 → 校准 → 选阈值 → 验证集评估。
+
+    返回七项指标、所选阈值与本次训练耗时（秒），供方案间横向对比。
+    """
     class_ratio = float((fit_y == 0).sum() / max((fit_y == 1).sum(), 1))
     started = time.perf_counter()
     model = XGBClassifier(
@@ -49,6 +59,11 @@ def _evaluate(fit_x, calibration_x, validation_x, fit_y, calibration_y, validati
 
 
 def _select_features(fit_x: pd.DataFrame, fit_y: pd.Series, strength: float) -> list[str]:
+    """用 L1 逻辑回归挑选特征。
+
+    步骤：中位数填补 → 标准化 → L1 惩罚逻辑回归（C 越小正则越强）→
+    保留系数绝对值大于 1e-8 的特征名。返回保留的特征列表。
+    """
     filled = fit_x.fillna(fit_x.median())
     scaled = StandardScaler().fit_transform(filled)
     model = LogisticRegression(
@@ -65,6 +80,13 @@ def _select_features(fit_x: pd.DataFrame, fit_y: pd.Series, strength: float) -> 
 
 
 def evaluate_feature_selection(frame: pd.DataFrame, quick: bool = False, progress=None) -> dict:
+    """运行特征筛选实验。
+
+    流程：清洗与特征派生 → 三段分层拆分 → 先评估全特征基线 →
+    再按 LASSO_C_VALUES 依次筛选子集并评估，共 len(LASSO_C_VALUES) + 1 个方案。
+    若某个 C 值没有筛掉任何特征（子集等于全量），会标记 selected_all=True 并复用全特征结果。
+    参数 progress：可选回调 progress(已完成方案数, 总方案数, 当前方案名)。
+    """
     cleaned, _ = clean_dataframe(frame)
     labels = pd.to_numeric(cleaned[LABEL_COLUMN], errors="raise").astype(int)
     features = prepare_features(cleaned)

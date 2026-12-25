@@ -1,4 +1,7 @@
 <script setup>
+// 流失预测页：
+// - 单客户预测：载入演示客户或手工填写关键字段，提交后展示概率、SHAP 瀑布图与挽留建议；
+// - 批量预测：上传 CSV/Excel → 后台任务 → 轮询进度 → 展示本批次风险分布 → 历史批次导出/删除。
 import { computed, onMounted, ref } from 'vue'
 import { Download, Refresh, UploadFilled } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -13,9 +16,11 @@ import EChart from '../components/EChart.vue'
 const activeTab = ref('single')
 const sampleLoading = ref(false)
 const predicting = ref(false)
+// record 保存完整原始字段（含未在表单展示的字段），保证提交给模型的记录与演示样本一致
 const record = ref({})
 const result = ref(null)
 const predictionError = ref('')
+// 表单只展示 14 个关键字段，其余字段仍随 record 一起提交
 const keyFields = [
   { key: '客户ID', label: '客户 ID', type: 'text' },
   { key: '地理区域', label: '地理区域' },
@@ -33,6 +38,7 @@ const keyFields = [
   { key: '过去三个月的平均每月使用分钟数', label: '近三月月均使用分钟' },
 ]
 
+// 载入后端提供的演示客户（预测数据首行），并清空上一次预测结果
 async function loadSample() {
   sampleLoading.value = true
   predictionError.value = ''
@@ -42,6 +48,7 @@ async function loadSample() {
     result.value = null
   } catch (err) { predictionError.value = getErrorMessage(err) } finally { sampleLoading.value = false }
 }
+// 任一字段被修改后旧结果即失效，避免用户误读与当前输入不符的归因
 function invalidateResult() { result.value = null; predictionError.value = '' }
 async function submitPrediction() {
   if (!Object.keys(record.value).length) { predictionError.value = '请先载入客户样本'; return }
@@ -53,6 +60,7 @@ async function submitPrediction() {
   } catch (err) { predictionError.value = getErrorMessage(err) } finally { predicting.value = false }
 }
 
+// 批量预测相关状态：所选文件、任务进度与历史批次
 const fileList = ref([])
 const selectedFile = ref(null)
 const uploading = ref(false)
@@ -66,6 +74,7 @@ const batchProgress = ref(0)
 const batchProcessed = ref(0)
 const batchTotal = ref(0)
 
+// 上传前先按扩展名校验，避免把不支持的文件提交到后端
 function handleFile(uploadFile) {
   const extension = uploadFile.name.split('.').pop()?.toLowerCase()
   if (!['csv', 'xlsx', 'xls'].includes(extension)) {
@@ -79,6 +88,7 @@ function handleFile(uploadFile) {
   batchError.value = ''
 }
 function removeFile() { selectedFile.value = null; batchResult.value = null }
+// 轮询批量任务：每秒查询一次，成功则展示批次统计并广播 prediction:updated，失败则抛错
 async function waitBatch(jobId) {
   for (;;) {
     const job = await predictApi.batchStatus(jobId)
@@ -96,6 +106,7 @@ async function waitBatch(jobId) {
     await new Promise((resolve) => window.setTimeout(resolve, 1000))
   }
 }
+// 提交批量文件并等待任务结束（后端异步执行，前端只负责轮询）
 async function uploadBatch() {
   if (!selectedFile.value) { batchError.value = '请先选择待预测文件'; return }
   uploading.value = true
@@ -113,6 +124,7 @@ async function loadBatches() {
   historyLoading.value = true
   try { batches.value = await predictApi.batches() } catch (err) { ElMessage.error(getErrorMessage(err)) } finally { historyLoading.value = false }
 }
+// 下载批次 CSV：后端返回 blob，这里创建临时链接触发浏览器保存并及时释放内存
 async function downloadBatch(row) {
   downloading.value = row.batch_id
   try {
@@ -127,6 +139,7 @@ async function downloadBatch(row) {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   } catch (err) { ElMessage.error(getErrorMessage(err)) } finally { downloading.value = '' }
 }
+// 选择历史批次：仅用列表行数据回填右侧统计卡，不重新读取明细
 async function selectBatch(row) {
   batchResult.value = {
     batch_id: row.batch_id,
@@ -140,6 +153,7 @@ async function selectBatch(row) {
   }
   ElMessage.success(`已载入历史批次 ${row.filename}`)
 }
+// 删除批次：二次确认后调用接口，并广播 prediction:updated 让总览/名单页刷新
 async function deleteBatch(row) {
   try {
     await ElMessageBox.confirm(`确认删除批次 ${row.batch_id}？该批次全部 ${row.total} 条预测结果将被永久移除。`, '删除批次', { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' })
@@ -153,6 +167,7 @@ async function deleteBatch(row) {
     window.dispatchEvent(new CustomEvent('prediction:updated'))
   } catch (err) { ElMessage.error(getErrorMessage(err)) } finally { deleting.value = '' }
 }
+// 批次风险分布环形图：直接使用批次汇总的低/中/高风险计数
 const batchOption = computed(() => ({
   color: ['#8ba5b7', '#d49b3e', '#d94b4b'],
   tooltip: { trigger: 'item', formatter: '{b}<br/>{c} 人 · {d}%' },
