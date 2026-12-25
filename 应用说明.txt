@@ -1,0 +1,57 @@
+注释改动包 · 应用说明
+==============================
+
+本包内容
+  comments.patch      完整的 git diff（46 个文件、+993/-7），仅新增中文注释，
+                      无任何逻辑改动；基线提交为 4b18edc（main 当前 HEAD）。
+  comments-files.zip  46 个改动文件的完整内容，保持 backend/、frontend/src/ 原目录结构。
+  应用说明.txt        本文件。
+
+包内不含依赖目录（node_modules、虚拟环境）、构建产物（frontend/dist）与数据集。
+改动只涉及 backend/ 与 frontend/src/，未提交、未推送。
+
+方式一：用 patch 应用（推荐，可精确回滚）
+  1. 将 comments.patch 放到本地仓库根目录（与 backend/、frontend/ 同级）。
+  2. 在该目录打开终端（Windows 建议用 Git Bash），确认工作区干净：
+       git status
+     如提示有未提交改动，请先 stash 或提交，避免冲突。
+  3. 检查补丁能否干净应用（只检查，不写入文件）：
+       git apply --check comments.patch
+     无输出即表示可以应用；若报错，说明本地对应文件与基线 4b18edc 不一致，
+     请改用方式二，或先核对差异再手工合并。
+  4. 正式应用：
+       git apply comments.patch
+  5. 查看结果：
+       git diff --stat
+     应显示 46 个文件变更、约 993 行新增。
+
+方式二：用 zip 直接覆盖
+  1. 解压 comments-files.zip，得到 backend/ 与 frontend/src/ 两个目录。
+  2. 将这两个目录整体复制到本地仓库根目录，选择“覆盖同名文件”。
+     · Windows：全选解压出的 backend、frontend 文件夹 → 复制 → 粘贴到仓库根目录 → 确认合并/替换。
+     · macOS/Linux：
+         unzip -o comments-files.zip -d /path/to/你的仓库根目录
+  3. 覆盖后执行 git status，应只看到这 46 个文件被修改。
+  注意：zip 覆盖会整体替换文件内容；如果你在本地已改过同名文件，
+  本地改动会被覆盖，请先备份或改用方式一。
+
+回滚方法
+  用方式一应用的回滚：
+      git apply -R comments.patch          # 反向应用，恢复注释改动前的状态
+    或直接丢弃工作区改动（确认没有其他未保存修改后再执行）：
+      git checkout -- backend frontend/src
+
+  用方式二覆盖的回滚（任选其一）：
+      git restore backend frontend/src     # Git 2.23+
+      git checkout -- backend frontend/src # 旧版 Git
+    若覆盖的文件在本地仓库中尚未被 Git 跟踪，需要手动删除新增的多余文件。
+
+验证建议
+      python -m pytest backend/tests -q    # 预期 62 passed
+      cd frontend && npm test              # 预期 39 passed
+      cd frontend && npm run build         # 预期构建成功
+
+备注
+  · 本次改动只加注释，不改变任何运行行为，也不需要重新训练模型或替换数据。
+  · 若本地 scikit-learn 版本为 1.8 及以上，训练会因 cv="prefit" 被移除而报错，
+    这是既有依赖范围（>=1.5,<2）的兼容问题，与本注释包无关；验证时使用 1.6.1。

@@ -1,0 +1,3442 @@
+diff --git a/backend/api/analysis.py b/backend/api/analysis.py
+index a9b84c6..7c476d5 100644
+--- a/backend/api/analysis.py
++++ b/backend/api/analysis.py
+@@ -1,3 +1,9 @@
++"""可视化分析路由：风险总览、重点客户名单、单客户 SHAP、全局特征与依赖关系。
++
++数据来源分两类：
++- 数据库中的预测结果（dashboard / risk / shap）：反映“当前预测范围内”的客户；
++- 模型产物 explanations.json（features / dependency）：反映训练时的全局归因。
++"""
+ from fastapi import APIRouter, Depends, HTTPException, Query, Request
+ 
+ from backend.dependencies import get_current_user, get_db
+@@ -9,6 +15,7 @@ router = APIRouter(prefix="/api/analysis", tags=["可视化分析"])
+ 
+ @router.get("/shap")
+ def shap(customer_id: str, request: Request, db=Depends(get_db), _=Depends(get_current_user)):
++    """单客户 SHAP 归因：取该客户最近一次预测记录，返回 Top 特征与挽留建议。"""
+     try:
+         return success(PredictionService(db, request.app.state.model_store).explanation(customer_id))
+     except LookupError as exc:
+@@ -17,6 +24,7 @@ def shap(customer_id: str, request: Request, db=Depends(get_db), _=Depends(get_c
+ 
+ @router.get("/features")
+ def features(request: Request, _=Depends(get_current_user)):
++    """全局特征重要性 Top20 + Top12 特征的蜂群图样本（来自模型解释产物）。"""
+     explanations = request.app.state.model_store.explanations()
+     global_items = explanations["global"][:20]
+     top_names = {item["feature"] for item in global_items[:12]}
+@@ -31,6 +39,7 @@ def dependency(
+     db=Depends(get_db),
+     _=Depends(get_current_user),
+ ):
++    """单特征依赖数据：特征取值 vs SHAP 贡献；不传 feature 时默认取重要性第一名。"""
+     try:
+         return success(PredictionService(db, request.app.state.model_store).feature_dependency(feature))
+     except LookupError as exc:
+@@ -50,11 +59,13 @@ def risk(
+     db=Depends(get_db),
+     _=Depends(get_current_user),
+ ):
++    """重点客户分页查询：支持风险等级/区域/最低月费/客户 ID 组合筛选，按概率降序。"""
+     service = PredictionService(db, request.app.state.model_store)
+     return success(service.risk(batch_id, risk_level, region, min_fee, customer_id, page, page_size))
+ 
+ 
+ @router.get("/dashboard")
+ def dashboard(request: Request, batch_id: str | None = None, db=Depends(get_db), _=Depends(get_current_user)):
++    """风险总览聚合：KPI、概率直方图、风险分布、区域高风险率、高风险名单与费用散点。"""
+     service = PredictionService(db, request.app.state.model_store)
+     return success(service.dashboard(request.app.state.data_service, batch_id=batch_id))
+diff --git a/backend/api/auth.py b/backend/api/auth.py
+index 7a31247..f5b134c 100644
+--- a/backend/api/auth.py
++++ b/backend/api/auth.py
+@@ -1,3 +1,8 @@
++"""认证路由：登录、注册、修改密码。
++
++登录限流：同一来源 IP + 用户名在 60 秒窗口内失败满 5 次即返回 429，
++计数保存在进程内存（演示规模足够），登录成功会清空该键。
++"""
+ from __future__ import annotations
+ 
+ import re
+@@ -18,15 +23,21 @@ ATTEMPT_LIMIT = 5
+ ATTEMPT_WINDOW = 60
+ _attempts: dict[tuple[str, str], list[float]] = {}
+ _attempts_lock = Lock()
++# 用户不存在时也跑一次哈希校验，使“用户名错”和“密码错”的响应耗时接近，避免用户名枚举
+ _DUMMY_HASH = hash_password("timing-equalizer")
+ 
+ 
+ def _attempt_key(request: Request, username: str) -> tuple[str, str]:
++    """限流键：来源 IP + 规范化（去空格、转小写）后的用户名。"""
+     host = request.client.host if request.client else "unknown"
+     return host, username.strip().lower()
+ 
+ 
+ def _wait_seconds(key: tuple[str, str], now: float) -> int:
++    """返回还需等待的秒数；0 表示当前未被限制。
++
++    先滑动窗口剔除 60 秒之前的失败记录，再判断是否达到 5 次上限。
++    """
+     attempts = _attempts.get(key)
+     if not attempts:
+         return 0
+@@ -37,6 +48,7 @@ def _wait_seconds(key: tuple[str, str], now: float) -> int:
+ 
+ 
+ def _too_many(seconds: int) -> HTTPException:
++    """构造 429 响应，并在 Retry-After 头中告知前端可重试的秒数。"""
+     return HTTPException(
+         status_code=429,
+         detail=f"登录失败次数过多，请 {seconds} 秒后再试",
+@@ -46,6 +58,10 @@ def _too_many(seconds: int) -> HTTPException:
+ 
+ @router.post("/login")
+ def login(payload: LoginRequest, request: Request, db=Depends(get_db)):
++    """登录：校验口令并签发 JWT。
++
++    失败次数达到上限返回 429；凭据错误返回 401；成功返回 token、用户名与角色。
++    """
+     username = payload.username.strip()
+     key = _attempt_key(request, username)
+     now = time.monotonic()
+@@ -81,6 +97,7 @@ def login(payload: LoginRequest, request: Request, db=Depends(get_db)):
+ 
+ @router.post("/register")
+ def register(payload: RegisterRequest, db=Depends(get_db)):
++    """注册普通运营账户（固定 viewer 角色），成功后直接返回登录令牌。"""
+     username = payload.username.strip()
+     if len(username) < 3:
+         raise HTTPException(status_code=400, detail="用户名至少 3 个字符")
+@@ -104,6 +121,7 @@ def register(payload: RegisterRequest, db=Depends(get_db)):
+ 
+ @router.post("/password")
+ def change_password(payload: PasswordChangeRequest, user=Depends(get_current_user), db=Depends(get_db)):
++    """修改当前登录用户的口令：需验证旧口令，且新旧口令不能相同。"""
+     if not verify_password(payload.current_password, user.password_hash):
+         raise HTTPException(status_code=400, detail="当前密码不正确")
+     if payload.current_password == payload.new_password:
+diff --git a/backend/api/data.py b/backend/api/data.py
+index 9694ba5..adef73a 100644
+--- a/backend/api/data.py
++++ b/backend/api/data.py
+@@ -1,3 +1,10 @@
++"""数据管理路由：数据概览、EDA、上传校验/确认、数据版本恢复与字段级处理演示。
++
++上传采用“两阶段”流程：
++1. POST /upload 解析并校验，文件落在暂存区，返回预览与清洗报告；
++2. POST /confirm 才真正生成版本快照并替换生效数据（仅管理员）。
++这样误传文件不会直接污染训练数据。
++"""
+ from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
+ 
+ from backend.dependencies import get_current_user, require_admin
+@@ -11,21 +18,29 @@ router = APIRouter(prefix="/api/data", tags=["数据管理"])
+ 
+ @router.get("/overview")
+ def overview(request: Request, _=Depends(get_current_user)):
++    """数据概览：规模、缺失、重复 ID、标签分布、质量报告与当前数据版本。"""
+     return success(request.app.state.data_service.overview())
+ 
+ 
+ @router.get("/sample")
+ def sample(request: Request, _=Depends(get_current_user)):
++    """取预测数据首行作为单客户预测页的演示样本。"""
+     return success(request.app.state.data_service.sample())
+ 
+ 
+ @router.get("/eda")
+ def eda(request: Request, _=Depends(get_current_user)):
++    """基于训练集的探索性分析：相关性 Top 特征、分箱流失率与相关矩阵。"""
+     return success(build_eda(request.app.state.data_service.train()))
+ 
+ 
+ @router.post("/upload")
+ async def upload(kind: str, file: UploadFile, request: Request, _=Depends(get_current_user)):
++    """上传并校验数据文件（第一阶段）。
++
++    参数 kind：train（训练数据，必须有 0/1 标签）或 predict（待预测数据）。
++    返回暂存文件名与预览；校验失败返回 422 及具体原因。
++    """
+     if kind not in {"train", "predict"}:
+         raise HTTPException(status_code=422, detail="kind 必须为 train 或 predict")
+     service = request.app.state.data_service
+@@ -42,6 +57,7 @@ async def upload(kind: str, file: UploadFile, request: Request, _=Depends(get_cu
+ 
+ @router.post("/confirm")
+ def confirm_upload(payload: DataConfirmRequest, request: Request, _=Depends(require_admin)):
++    """确认替换生效数据（第二阶段，仅管理员）：生成数据版本快照并切换指针。"""
+     try:
+         return success(request.app.state.data_service.confirm_upload(payload.saved_name, payload.kind))
+     except ValueError as exc:
+@@ -52,11 +68,13 @@ def confirm_upload(payload: DataConfirmRequest, request: Request, _=Depends(requ
+ 
+ @router.get("/versions")
+ def data_versions(request: Request, _=Depends(get_current_user)):
++    """列出训练/预测数据的历史版本，标注当前生效版本。"""
+     return success(request.app.state.data_service.versions())
+ 
+ 
+ @router.post("/versions/activate")
+ def activate_data_version(payload: VersionRequest, request: Request, _=Depends(require_admin)):
++    """恢复指定数据版本（仅管理员），只替换该版本对应的 train.csv 或 test.csv。"""
+     try:
+         return success(request.app.state.data_service.activate_version(payload.version))
+     except ValueError as exc:
+@@ -67,6 +85,7 @@ def activate_data_version(payload: VersionRequest, request: Request, _=Depends(r
+ 
+ @router.post("/clean")
+ async def clean(file: UploadFile, request: Request, _=Depends(get_current_user)):
++    """演示数据清洗：返回去重前后的行数统计与前 8 行预览，不写入任何数据。"""
+     try:
+         frame, _ = await request.app.state.data_service.parse_upload(file)
+         cleaned, report = clean_dataframe(frame)
+@@ -77,6 +96,7 @@ async def clean(file: UploadFile, request: Request, _=Depends(get_current_user))
+ 
+ @router.post("/features/generate")
+ async def generate_features(file: UploadFile, request: Request, _=Depends(get_current_user)):
++    """演示特征派生：返回派生后的特征列名、行数与前 8 行预览，不写入任何数据。"""
+     try:
+         frame, _ = await request.app.state.data_service.parse_upload(file)
+         features = prepare_features(frame)
+diff --git a/backend/api/model.py b/backend/api/model.py
+index 38511c8..a050870 100644
+--- a/backend/api/model.py
++++ b/backend/api/model.py
+@@ -1,3 +1,9 @@
++"""模型管理路由：评估指标、阈值曲线、解释性评估、评估摘要导出，
++以及训练/敏感性/Lasso 三类后台任务的提交与状态轮询、模型版本切换与删除。
++
++所有耗时操作（训练、敏感性、特征筛选）都通过 202 + job_id 异步返回，
++前端轮询 .../{job_id} 获取进度；写操作仅管理员可调用。
++"""
+ from fastapi import APIRouter, Depends, HTTPException, Request, Response
+ 
+ from backend.artifacts import ActiveModelDeletionError
+@@ -18,12 +24,18 @@ router = APIRouter(prefix="/api/model", tags=["模型管理"])
+ 
+ @router.get("/evaluate")
+ def evaluate(request: Request, _=Depends(get_current_user)):
++    """当前上线模型的完整版本元数据（指标、数据划分、阈值、校准与清洗报告）。"""
+     bundle = request.app.state.model_store.load_active()
+     return success(bundle["metadata"])
+ 
+ 
+ @router.get("/threshold-curve")
+ def threshold_curve(request: Request, _=Depends(get_current_user)):
++    """阈值-指标权衡曲线。
++
++    计算需重新划分数据并预测，因此按（模型版本, 数据版本）做进程内缓存，
++    模型或数据任一变化都会自动失效重算。
++    """
+     app = request.app
+     bundle = app.state.model_store.load_active()
+     cache_key = (bundle["metadata"].get("version"), app.state.data_service.active_version())
+@@ -37,11 +49,13 @@ def threshold_curve(request: Request, _=Depends(get_current_user)):
+ 
+ @router.get("/explainability")
+ def explainability(request: Request, db=Depends(get_db), _=Depends(get_current_user)):
++    """解释性评估：归因集中度、与逻辑回归的模型一致率、分风险等级 Top 归因。"""
+     return success(PredictionService(db, request.app.state.model_store).explainability())
+ 
+ 
+ @router.get("/evaluation-report")
+ def evaluation_report(request: Request, db=Depends(get_db), _=Depends(get_current_user)):
++    """导出 Markdown 评估摘要；解释性评估失败时该节留空，不影响整体导出。"""
+     store = request.app.state.model_store
+     metadata = store.load_active()["metadata"]
+     try:
+@@ -60,11 +74,13 @@ def evaluation_report(request: Request, db=Depends(get_db), _=Depends(get_curren
+ 
+ @router.get("/feature-selection")
+ def latest_feature_selection(request: Request, _=Depends(get_current_user)):
++    """最近一次 Lasso 特征筛选实验结果；从未运行过返回 null。"""
+     return success(request.app.state.feature_selection_service.latest())
+ 
+ 
+ @router.post("/feature-selection", status_code=202)
+ def run_feature_selection(payload: TrainRequest, request: Request, _=Depends(require_admin)):
++    """启动特征筛选实验（202）：返回 job_id，已有任务在跑时返回 409。"""
+     try:
+         job = request.app.state.feature_selection_service.submit(quick=payload.quick)
+     except FeatureSelectionRunningError as exc:
+@@ -74,6 +90,7 @@ def run_feature_selection(payload: TrainRequest, request: Request, _=Depends(req
+ 
+ @router.get("/feature-selection/{job_id}")
+ def feature_selection_status(job_id: str, request: Request, _=Depends(get_current_user)):
++    """轮询特征筛选进度：completed/total/current_label/progress/status。"""
+     try:
+         return success(request.app.state.feature_selection_service.status(job_id))
+     except LookupError as exc:
+@@ -82,11 +99,13 @@ def feature_selection_status(job_id: str, request: Request, _=Depends(get_curren
+ 
+ @router.get("/sensitivity")
+ def latest_sensitivity(request: Request, _=Depends(get_current_user)):
++    """最近一次最大树深敏感性实验结果；从未运行过返回 null。"""
+     return success(request.app.state.sensitivity_service.latest())
+ 
+ 
+ @router.post("/sensitivity", status_code=202)
+ def run_sensitivity(payload: TrainRequest, request: Request, _=Depends(require_admin)):
++    """启动参数敏感性实验（202）：返回 job_id，已有任务在跑时返回 409。"""
+     try:
+         job = request.app.state.sensitivity_service.submit(quick=payload.quick)
+     except SensitivityRunningError as exc:
+@@ -96,6 +115,7 @@ def run_sensitivity(payload: TrainRequest, request: Request, _=Depends(require_a
+ 
+ @router.get("/sensitivity/{job_id}")
+ def sensitivity_status(job_id: str, request: Request, _=Depends(get_current_user)):
++    """轮询敏感性实验进度：completed/total/current_depth/progress/status。"""
+     try:
+         return success(request.app.state.sensitivity_service.status(job_id))
+     except LookupError as exc:
+@@ -104,6 +124,10 @@ def sensitivity_status(job_id: str, request: Request, _=Depends(get_current_user
+ 
+ @router.post("/train", status_code=202)
+ def train(payload: TrainRequest, request: Request, _=Depends(require_admin)):
++    """提交训练任务（202）。
++
++    训练产物只写入新的版本目录，不会自动上线；需管理员在页面确认后再调用 /activate。
++    """
+     try:
+         job = request.app.state.training_service.submit(quick=payload.quick, trainer=train_models)
+     except TrainingAlreadyRunningError as exc:
+@@ -113,6 +137,7 @@ def train(payload: TrainRequest, request: Request, _=Depends(require_admin)):
+ 
+ @router.get("/train/{job_id}")
+ def training_status(job_id: str, request: Request, _=Depends(get_current_user)):
++    """轮询训练进度：status 为 queued/running/succeeded/failed，成功后 result 含指标。"""
+     try:
+         return success(request.app.state.training_service.status(job_id))
+     except LookupError as exc:
+@@ -121,11 +146,13 @@ def training_status(job_id: str, request: Request, _=Depends(get_current_user)):
+ 
+ @router.get("/versions")
+ def versions(request: Request, _=Depends(get_current_user)):
++    """列出全部模型版本（含指标、创建时间与 active 标记）。"""
+     return success(request.app.state.model_store.versions())
+ 
+ 
+ @router.post("/activate")
+ def activate(payload: VersionRequest, request: Request, _=Depends(require_admin)):
++    """切换上线模型：只改写 active.json 指针，历史版本与预测结果均保留。"""
+     try:
+         request.app.state.model_store.activate(payload.version)
+     except FileNotFoundError as exc:
+@@ -135,6 +162,7 @@ def activate(payload: VersionRequest, request: Request, _=Depends(require_admin)
+ 
+ @router.delete("/versions/{version}")
+ def delete_version(version: str, request: Request, _=Depends(require_admin)):
++    """删除指定模型版本：当前上线版本返回 409，版本不存在返回 404。"""
+     try:
+         request.app.state.model_store.delete(version)
+     except ActiveModelDeletionError as exc:
+diff --git a/backend/api/predict.py b/backend/api/predict.py
+index 10fdc63..017064c 100644
+--- a/backend/api/predict.py
++++ b/backend/api/predict.py
+@@ -1,3 +1,8 @@
++"""流失预测路由：单客户实时预测与批量文件预测。
++
++批量预测为异步任务（202 + job_id 轮询），批次结果落库后可选择、导出 CSV 或删除；
++每次批量预测完成后前端会广播 prediction:updated 事件，总览与名单页据此自动刷新。
++"""
+ from fastapi import APIRouter, Depends, HTTPException, Request, Response, UploadFile
+ 
+ from backend.dependencies import get_current_user, get_db
+@@ -9,6 +14,7 @@ router = APIRouter(prefix="/api/predict", tags=["流失预测"])
+ 
+ @router.post("/churn")
+ def churn(payload: SinglePredictRequest, request: Request, db=Depends(get_db), _=Depends(get_current_user)):
++    """单客户预测：返回校准后概率、风险等级、Top12 SHAP 归因与挽留建议，并落库。"""
+     try:
+         return success(PredictionService(db, request.app.state.model_store).single(payload.record))
+     except ValueError as exc:
+@@ -17,6 +23,7 @@ def churn(payload: SinglePredictRequest, request: Request, db=Depends(get_db), _
+ 
+ @router.post("/batch", status_code=202)
+ async def batch(file: UploadFile, request: Request, _=Depends(get_current_user)):
++    """提交批量预测任务（202）：返回 job_id 与总行数，前端轮询进度。"""
+     try:
+         frame, _ = await request.app.state.data_service.parse_upload(file)
+         job = request.app.state.batch_service.submit(frame, file.filename or "customers.csv")
+@@ -29,6 +36,7 @@ async def batch(file: UploadFile, request: Request, _=Depends(get_current_user))
+ 
+ @router.get("/batch/{job_id}")
+ def batch_status(job_id: str, request: Request, _=Depends(get_current_user)):
++    """轮询批量预测进度：processed/total/progress/status，成功后 result 含批次统计。"""
+     try:
+         return success(request.app.state.batch_service.status(job_id))
+     except LookupError as exc:
+@@ -37,11 +45,13 @@ def batch_status(job_id: str, request: Request, _=Depends(get_current_user)):
+ 
+ @router.get("/batches")
+ def batches(request: Request, db=Depends(get_db), _=Depends(get_current_user)):
++    """最近 50 个批量预测批次，供总览页批次筛选与历史列表使用。"""
+     return success(PredictionService(db, request.app.state.model_store).batches())
+ 
+ 
+ @router.get("/batches/{batch_id}/export")
+ def export(batch_id: str, request: Request, db=Depends(get_db), _=Depends(get_current_user)):
++    """导出批次结果为 CSV（含 BOM，Excel 可直接打开），按流失概率降序。"""
+     try:
+         content = PredictionService(db, request.app.state.model_store).export(batch_id)
+     except LookupError as exc:
+@@ -55,6 +65,7 @@ def export(batch_id: str, request: Request, db=Depends(get_db), _=Depends(get_cu
+ 
+ @router.delete("/batches/{batch_id}")
+ def delete_batch(batch_id: str, request: Request, db=Depends(get_db), _=Depends(get_current_user)):
++    """删除批次及其全部预测记录，批次不存在返回 404。"""
+     try:
+         return success(PredictionService(db, request.app.state.model_store).delete_batch(batch_id))
+     except LookupError as exc:
+diff --git a/backend/api/system.py b/backend/api/system.py
+index a8b0636..b689882 100644
+--- a/backend/api/system.py
++++ b/backend/api/system.py
+@@ -1,3 +1,4 @@
++"""系统信息路由：运行时环境、当前模型与数据版本、依赖版本与功能模块清单。"""
+ from __future__ import annotations
+ 
+ import platform
+@@ -21,6 +22,7 @@ MODULES = [
+ 
+ 
+ def _version(module_name: str) -> str | None:
++    """读取依赖包版本；未安装时返回 None，由前端显示“未安装”。"""
+     try:
+         module = __import__(module_name)
+     except ImportError:
+@@ -30,6 +32,11 @@ def _version(module_name: str) -> str | None:
+ 
+ @router.get("/info")
+ def info(request: Request, _=Depends(get_current_user)):
++    """汇总系统信息。
++
++    模型信息整体包在 try 中：未上线模型时返回 model=None，页面仍可展示环境与依赖，
++    不至于因模型缺失导致“系统信息”页整体报错。
++    """
+     app = request.app
+     store = app.state.model_store
+     model = None
+diff --git a/backend/artifacts.py b/backend/artifacts.py
+index ddfb2af..cbc1bb9 100644
+--- a/backend/artifacts.py
++++ b/backend/artifacts.py
+@@ -1,3 +1,13 @@
++"""模型产物仓库：管理 artifacts/ 下的多版本模型与“当前上线”指针。
++
++目录布局（版本号形如 v20250101123000123456，取 UTC 时间到微秒，天然按时间有序）：
++    artifacts/
++      active.json                 # {"version": "v..."}，指向当前上线模型
++      v.../model.joblib           # joblib 序列化的训练产物 bundle
++      v.../metadata.json          # 数据划分、指标、阈值、校准、清洗报告等元数据
++      v.../explanations.json      # 全局 SHAP 重要性与蜂群图样本
++切换版本只改 active.json，不移动文件，因此历史版本可随时回切、对比。
++"""
+ from __future__ import annotations
+ 
+ import json
+@@ -10,14 +20,20 @@ import joblib
+ 
+ 
+ class ModelNotReadyError(RuntimeError):
+-    pass
++    """尚未上线模型，或上线版本缺少必要产物（由 main.py 统一映射为 HTTP 409）。"""
+ 
+ 
+ class ActiveModelDeletionError(RuntimeError):
+-    pass
++    """试图删除当前上线模型时抛出，保护正在服务的版本。"""
+ 
+ 
+ class ArtifactStore:
++    """模型版本仓库。bundle 按版本号缓存在内存中，避免每次预测重复反序列化。
++
++    _lock 使用可重入以外的普通互斥锁保护“加载缓存”和“写 active.json”，
++    因为批量预测、训练完成回调等都可能并发触达。
++    """
++
+     def __init__(self, root: Path):
+         self.root = root
+         self.root.mkdir(parents=True, exist_ok=True)
+@@ -26,9 +42,11 @@ class ArtifactStore:
+ 
+     @property
+     def active_pointer(self) -> Path:
++        """上线指针文件路径。"""
+         return self.root / "active.json"
+ 
+     def active_version(self) -> str | None:
++        """返回当前上线版本号；指针缺失或损坏时返回 None。"""
+         if not self.active_pointer.exists():
+             return None
+         try:
+@@ -37,6 +55,10 @@ class ArtifactStore:
+             return None
+ 
+     def activate(self, version: str) -> None:
++        """切换上线版本：先校验 model.joblib 存在，再原子替换 active.json。
++
++        写入临时文件后 replace，避免进程中断留下半截 JSON 导致指针失效。
++        """
+         with self._lock:
+             if not (self.root / version / "model.joblib").is_file():
+                 raise FileNotFoundError(f"模型版本不存在：{version}")
+@@ -45,6 +67,11 @@ class ArtifactStore:
+             temporary.replace(self.active_pointer)
+ 
+     def delete(self, version: str) -> None:
++        """删除指定版本目录。
++
++        版本号必须严格匹配 v+20 位数字，防止传入 ../ 之类的路径穿越；
++        当前上线版本禁止删除，删除后同步清理内存缓存。
++        """
+         if not re.fullmatch(r"v\d{20}", version):
+             raise FileNotFoundError(f"模型版本不存在：{version}")
+         with self._lock:
+@@ -57,6 +84,11 @@ class ArtifactStore:
+             self._cache.pop(version, None)
+ 
+     def load_active(self) -> dict:
++        """加载当前上线模型的 bundle（首次加载后常驻缓存）。
++
++        bundle 结构见 backend/ml/training.py：model（XGBoost 管道）、calibrated_model、
++        baseline_model、feature_columns、raw_feature_columns、metadata、global_shap。
++        """
+         version = self.active_version()
+         if not version:
+             raise ModelNotReadyError("尚未上线模型，请先完成模型训练")
+@@ -69,6 +101,11 @@ class ArtifactStore:
+             return self._cache[version]
+ 
+     def explanations(self) -> dict:
++        """读取当前版本的 SHAP 解释产物，返回 {"global": [...], "swarm": [...]}。
++
++        global 为按平均 |SHAP| 降序的特征重要性；swarm 为长表形式的样本级归因，
++        每个样本 × 每个特征一条记录，前端据此绘制蜂群图与依赖散点图。
++        """
+         version = self.active_version()
+         if not version:
+             raise ModelNotReadyError("尚未上线模型")
+@@ -78,6 +115,7 @@ class ArtifactStore:
+         return json.loads(path.read_text(encoding="utf-8"))
+ 
+     def versions(self) -> list[dict]:
++        """列出全部模型版本的元数据，并标注 active 字段，按创建时间倒序。"""
+         active = self.active_version()
+         records = []
+         for path in sorted(self.root.glob("v*/metadata.json"), reverse=True):
+diff --git a/backend/config.py b/backend/config.py
+index 49b0729..16ef1b6 100644
+--- a/backend/config.py
++++ b/backend/config.py
+@@ -1,19 +1,37 @@
++"""配置层：集中管理系统运行时的全部文件路径。
++
++每个路径都可以用环境变量覆盖（CHURN_DB_PATH、CHURN_ARTIFACT_DIR、CHURN_UPLOAD_DIR、
++CHURN_TRAIN_PATH、CHURN_TEST_PATH、CHURN_FRONTEND_DIST），默认值相对仓库根目录计算。
++这样答辩演示、单元测试和部署时只需改环境变量即可切换数据与模型产物位置，无需改动代码。
++"""
+ from __future__ import annotations
+ 
+ import os
+ from dataclasses import dataclass
+ from pathlib import Path
+ 
++# 仓库根目录：backend/config.py 向上两级，所有默认路径都以它为基准
+ ROOT_DIR = Path(__file__).resolve().parents[1]
+ 
+ 
+ def _path(env_name: str, default: Path) -> Path:
++    """读取环境变量并转为 Path；未设置时退回默认路径。"""
+     value = os.getenv(env_name)
+     return Path(value) if value else default
+ 
+ 
+ @dataclass(frozen=True)
+ class Settings:
++    """运行时配置快照（不可变）。
++
++    字段含义：
++    - database_path：SQLite 数据库文件，存放用户、预测批次与逐条预测结果；
++    - artifact_dir：模型版本目录，每个版本一个子目录（含 model.joblib 等产物）；
++    - upload_dir：上传文件的暂存目录，确认后才写入正式数据版本；
++    - train_path / test_path：当前生效的训练集（含标签）与待预测集（无标签）；
++    - frontend_dist：前端构建产物目录，存在时由后端直接托管单页应用。
++    """
++
+     database_path: Path
+     artifact_dir: Path
+     upload_dir: Path
+@@ -23,6 +41,7 @@ class Settings:
+ 
+     @classmethod
+     def from_env(cls) -> "Settings":
++        """按“环境变量优先、默认路径兜底”的规则构造配置对象。"""
+         return cls(
+             database_path=_path("CHURN_DB_PATH", ROOT_DIR / "data" / "churn.db"),
+             artifact_dir=_path("CHURN_ARTIFACT_DIR", ROOT_DIR / "artifacts"),
+diff --git a/backend/database.py b/backend/database.py
+index 547d16d..bf86567 100644
+--- a/backend/database.py
++++ b/backend/database.py
+@@ -1,3 +1,11 @@
++"""数据库层：SQLite 三张表的 ORM 定义与连接工厂。
++
++表职责：
++- users：系统账户与角色（admin 可训练/切换模型、替换数据，viewer 只读）；
++- prediction_batches：一次批量预测任务的汇总（总数与低/中/高风险计数）；
++- predictions：逐条客户预测结果，含概率、风险等级、Top SHAP 归因和挽留建议，
++  单客户预测的 batch_id 为空，批量预测按 batch_id 关联批次。
++"""
+ from __future__ import annotations
+ 
+ from datetime import datetime, timezone
+@@ -14,6 +22,8 @@ class Base(DeclarativeBase):
+ 
+ 
+ class User(Base):
++    """系统账户。password_hash 存放 PBKDF2 摘要（含盐与迭代次数），不保存明文。"""
++
+     __tablename__ = "users"
+     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+     username: Mapped[str] = mapped_column(String(60), unique=True, index=True)
+@@ -23,6 +33,8 @@ class User(Base):
+ 
+ 
+ class PredictionBatch(Base):
++    """批量预测批次汇总。low/medium/high 为三个风险等级的客户数，用于总览页直接读取。"""
++
+     __tablename__ = "prediction_batches"
+     id: Mapped[str] = mapped_column(String(32), primary_key=True)
+     filename: Mapped[str] = mapped_column(String(255))
+@@ -35,6 +47,14 @@ class PredictionBatch(Base):
+ 
+ 
+ class Prediction(Base):
++    """逐条预测记录。
++
++    - probability：校准后的流失概率；risk_level 由 0.4/0.7 两个阈值归档；
++    - region / monthly_fee：从原始记录抽取，作为筛选与散点图字段冗余存储；
++    - shap_json：批量预测存 Top12 归因列表，单客户预测存完整结果（含 base_value）；
++    - advice：生成时固化的中文挽留建议，避免读取时依赖模型版本变化。
++    """
++
+     __tablename__ = "predictions"
+     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+     batch_id: Mapped[str | None] = mapped_column(ForeignKey("prediction_batches.id"), nullable=True, index=True)
+@@ -51,6 +71,14 @@ class Prediction(Base):
+ 
+ 
+ def create_session_factory(database_path: Path):
++    """创建 SQLite 引擎与会话工厂，并完成建表与默认管理员初始化。
++
++    参数 database_path：数据库文件路径，父目录不存在时自动创建。
++    返回 (engine, sessionmaker)：
++    - check_same_thread=False 允许 FastAPI 线程池中复用连接；
++    - pool_pre_ping 在取用连接前探活，规避 SQLite 空闲断连；
++    - 首次启动若不存在 admin 账户，则写入默认账号 admin / admin123（仅演示用途）。
++    """
+     database_path.parent.mkdir(parents=True, exist_ok=True)
+     engine = create_engine(
+         f"sqlite:///{database_path.as_posix()}",
+diff --git a/backend/dependencies.py b/backend/dependencies.py
+index 3505049..d969622 100644
+--- a/backend/dependencies.py
++++ b/backend/dependencies.py
+@@ -1,3 +1,4 @@
++"""FastAPI 依赖：数据库会话、当前登录用户与管理员校验。"""
+ from __future__ import annotations
+ 
+ import jwt
+@@ -11,6 +12,7 @@ bearer = HTTPBearer(auto_error=False)
+ 
+ 
+ def get_db(request: Request):
++    """为单个请求提供 SQLAlchemy 会话，请求结束后自动关闭（不自动提交）。"""
+     session = request.app.state.SessionLocal()
+     try:
+         yield session
+@@ -22,6 +24,11 @@ def get_current_user(
+     credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+     db=Depends(get_db),
+ ) -> User:
++    """解析 Authorization: Bearer 令牌并返回对应 User。
++
++    缺失令牌、签名失效/过期、用户已被删除三种情况均返回 401，
++    前端拦截器收到 401 后会清除本地会话并跳转登录页。
++    """
+     if credentials is None:
+         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="请先登录")
+     try:
+@@ -35,6 +42,7 @@ def get_current_user(
+ 
+ 
+ def require_admin(user: User = Depends(get_current_user)) -> User:
++    """管理操作守卫：训练模型、切换/删除版本、替换数据等写操作要求 admin 角色。"""
+     if user.role != "admin":
+         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅管理员可执行此操作")
+     return user
+diff --git a/backend/main.py b/backend/main.py
+index 0cec47e..1b92e59 100644
+--- a/backend/main.py
++++ b/backend/main.py
+@@ -1,3 +1,8 @@
++"""应用入口：组装 FastAPI 实例、注册中间件与六组业务路由，并托管前端构建产物。
++
++启动期由 lifespan 完成三件事：加载当前上线模型、读取训练数据行数、打印就绪信息；
++关闭期清理数据缓存并释放数据库连接池。
++"""
+ from __future__ import annotations
+ 
+ from contextlib import asynccontextmanager
+@@ -25,6 +30,11 @@ from backend.services import (
+ 
+ @asynccontextmanager
+ async def lifespan(app: FastAPI):
++    """应用生命周期钩子：yield 之前为启动逻辑，之后为关闭逻辑。
++
++    启动阶段不主动训练模型：模型缺失时只把版本置为 None 并照常启动，
++    前端会通过 /api/health 看到“模型未就绪”，避免首次启动因训练耗时阻塞服务。
++    """
+     settings = app.state.settings
+     store = app.state.model_store
+     try:
+@@ -38,7 +48,7 @@ async def lifespan(app: FastAPI):
+     print(f"  训练数据：{train_rows} 行  |  数据库：{settings.database_path.name}", flush=True)
+     print(f"  服务访问：http://127.0.0.1:8000\n", flush=True)
+     yield
+-    # shutdown
++    # shutdown：清空 CSV 读取缓存、释放 SQLite 连接池
+     try:
+         app.state.data_service._read_cached.cache_clear()
+     except Exception:
+@@ -51,6 +61,11 @@ async def lifespan(app: FastAPI):
+ 
+ 
+ def create_app() -> FastAPI:
++    """构造应用并挂载所有单例服务。
++
++    所有服务实例统一挂在 app.state 上，路由通过 request.app.state 取用，
++    既避免全局变量，也让测试可以替换服务实现。
++    """
+     settings = Settings.from_env()
+     app = FastAPI(title="电信客户流失预测与可视化分析系统", version="1.1.0", lifespan=lifespan)
+     app.state.settings = settings
+@@ -61,7 +76,9 @@ def create_app() -> FastAPI:
+     app.state.batch_service = BatchPredictionJobService(app.state.SessionLocal, app.state.model_store)
+     app.state.sensitivity_service = SensitivityJobService(app.state.data_service, app.state.model_store)
+     app.state.feature_selection_service = FeatureSelectionJobService(app.state.data_service, app.state.model_store)
++    # 响应体超过 1KB 自动 gzip，压缩批量预测列表等大 JSON
+     app.add_middleware(GZipMiddleware, minimum_size=1024)
++    # 开发态前端跑在 Vite 5173 端口，需放行跨域；生产态由下方静态托管同源访问
+     app.add_middleware(
+         CORSMiddleware,
+         allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+@@ -76,12 +93,18 @@ def create_app() -> FastAPI:
+     app.include_router(analysis.router)
+     app.include_router(system.router)
+ 
++    # 模型未就绪统一转成 409，前端据此提示“请先训练模型”
+     @app.exception_handler(ModelNotReadyError)
+     async def model_not_ready(_: Request, exc: ModelNotReadyError):
+         return JSONResponse(status_code=409, content={"detail": str(exc)})
+ 
+     @app.get("/api/health")
+     def health(request: Request):
++        """健康检查：数据库连通性 + 当前模型是否可加载。
++
++        任一项失败时 status 为 degraded，但接口仍返回 200，
++        便于前端在顶部状态栏提示而不阻塞页面加载。
++        """
+         database_ok = False
+         try:
+             with request.app.state.engine.connect() as connection:
+@@ -103,6 +126,7 @@ def create_app() -> FastAPI:
+             }
+         )
+ 
++    # 前端已构建时由后端托管：/assets 走静态文件，其余路径回退到 index.html 交给 vue-router
+     if settings.frontend_dist.is_dir():
+         assets = settings.frontend_dist / "assets"
+         if assets.is_dir():
+@@ -110,6 +134,7 @@ def create_app() -> FastAPI:
+ 
+         @app.get("/{full_path:path}", include_in_schema=False)
+         def spa(full_path: str):
++            # 未匹配到的 /api/* 必须返回 404，避免被单页应用吞掉后返回 HTML
+             if full_path.startswith("api/"):
+                 return JSONResponse(status_code=404, content={"detail": "接口不存在"})
+             index = settings.frontend_dist / "index.html"
+diff --git a/backend/ml/eda.py b/backend/ml/eda.py
+index bd200a6..0d42e4d 100644
+--- a/backend/ml/eda.py
++++ b/backend/ml/eda.py
+@@ -1,3 +1,8 @@
++"""探索性数据分析（EDA）：特征与流失标签的相关性、分箱流失率与特征相关矩阵。
++
++仅使用带标签的训练数据；输出结构直接对应“数据与模型”页的三张图：
++相关性条形图、Top 特征相关矩阵热力图、单特征分箱流失率柱状图。
++"""
+ from __future__ import annotations
+ 
+ import pandas as pd
+@@ -6,6 +11,11 @@ from backend.ml.preprocessing import ID_COLUMN, LABEL_COLUMN
+ 
+ 
+ def _bin_rates(series: pd.Series, labels: pd.Series, count: int = 10) -> list[dict]:
++    """按分位点把特征切成 count 段，统计每段的流失率与样本数。
++
++    使用 qcut 等频分箱（每段样本量相近），重复分位点自动丢弃；
++    特征取值几乎恒定或样本过少时退化为“全部”单段，保证前端始终有数据可画。
++    """
+     if len(series) < 2 or series.nunique(dropna=True) < 2:
+         return [{"range": "全部", "rate": float(labels.mean()), "count": int(len(series))}]
+     edges = None
+@@ -29,6 +39,16 @@ def _bin_rates(series: pd.Series, labels: pd.Series, count: int = 10) -> list[di
+ 
+ 
+ def build_eda(frame: pd.DataFrame, top_features: int = 12, matrix_size: int = 10, bins: int = 10) -> dict:
++    """构建 EDA 结果。
++
++    参数：
++    - frame：训练数据，必须含“是否流失”标签；
++    - top_features：按 |Pearson 相关系数| 取前 N 个特征做详细分析；
++    - matrix_size：相关矩阵展示的特征数（取相关性前 N 名）；
++    - bins：分箱流失率的分箱数量。
++    输出：整体流失率与标签分布、特征明细（相关系数/缺失率/均值/标准差/分箱流失率）、
++          特征间相关矩阵，以及读图口径说明。
++    """
+     data = frame.copy()
+     if LABEL_COLUMN not in data.columns:
+         raise ValueError(f"数据缺少标签字段：{LABEL_COLUMN}")
+@@ -36,6 +56,7 @@ def build_eda(frame: pd.DataFrame, top_features: int = 12, matrix_size: int = 10
+     features = data.drop(columns=[ID_COLUMN, LABEL_COLUMN], errors="ignore").apply(pd.to_numeric, errors="coerce")
+ 
+     scored = []
++    # 逐特征计算与标签的 Pearson 相关系数；跳过常数列与有效样本不足的特征
+     for column in features.columns:
+         if features[column].nunique(dropna=True) < 2:
+             continue
+diff --git a/backend/ml/feature_selection.py b/backend/ml/feature_selection.py
+index bcd37dc..a1c0db4 100644
+--- a/backend/ml/feature_selection.py
++++ b/backend/ml/feature_selection.py
+@@ -1,3 +1,9 @@
++"""Lasso（L1 逻辑回归）特征筛选实验：比较全特征基线与不同正则强度下的子集表现。
++
++防泄漏设计：特征选择只在拟合集上进行，校准集与内部验证集不参与筛选；
++筛选后的子集与基线共用同一套数据拆分、Sigmoid 校准与阈值优化规则，
++因此指标差异可归因于“是否筛掉特征”，而非流程差异。
++"""
+ from __future__ import annotations
+ 
+ import time
+@@ -19,6 +25,10 @@ METRIC_KEYS = ("auc", "pr_auc", "recall", "precision", "f1", "ks", "brier")
+ 
+ 
+ def _evaluate(fit_x, calibration_x, validation_x, fit_y, calibration_y, validation_y, quick: bool) -> dict:
++    """在给定特征子集上跑一遍完整流程：训练 → 校准 → 选阈值 → 验证集评估。
++
++    返回七项指标、所选阈值与本次训练耗时（秒），供方案间横向对比。
++    """
+     class_ratio = float((fit_y == 0).sum() / max((fit_y == 1).sum(), 1))
+     started = time.perf_counter()
+     model = XGBClassifier(
+@@ -49,6 +59,11 @@ def _evaluate(fit_x, calibration_x, validation_x, fit_y, calibration_y, validati
+ 
+ 
+ def _select_features(fit_x: pd.DataFrame, fit_y: pd.Series, strength: float) -> list[str]:
++    """用 L1 逻辑回归挑选特征。
++
++    步骤：中位数填补 → 标准化 → L1 惩罚逻辑回归（C 越小正则越强）→
++    保留系数绝对值大于 1e-8 的特征名。返回保留的特征列表。
++    """
+     filled = fit_x.fillna(fit_x.median())
+     scaled = StandardScaler().fit_transform(filled)
+     model = LogisticRegression(
+@@ -65,6 +80,13 @@ def _select_features(fit_x: pd.DataFrame, fit_y: pd.Series, strength: float) ->
+ 
+ 
+ def evaluate_feature_selection(frame: pd.DataFrame, quick: bool = False, progress=None) -> dict:
++    """运行特征筛选实验。
++
++    流程：清洗与特征派生 → 三段分层拆分 → 先评估全特征基线 →
++    再按 LASSO_C_VALUES 依次筛选子集并评估，共 len(LASSO_C_VALUES) + 1 个方案。
++    若某个 C 值没有筛掉任何特征（子集等于全量），会标记 selected_all=True 并复用全特征结果。
++    参数 progress：可选回调 progress(已完成方案数, 总方案数, 当前方案名)。
++    """
+     cleaned, _ = clean_dataframe(frame)
+     labels = pd.to_numeric(cleaned[LABEL_COLUMN], errors="raise").astype(int)
+     features = prepare_features(cleaned)
+diff --git a/backend/ml/prediction.py b/backend/ml/prediction.py
+index b8f40e3..028fa73 100644
+--- a/backend/ml/prediction.py
++++ b/backend/ml/prediction.py
+@@ -1,3 +1,12 @@
++"""在线预测器：复用训练产物 bundle，保证训练与推理的特征口径完全一致。
++
++关键约定：
++- 概率：使用 calibrated_model（Sigmoid 校准后）输出，作为页面展示的流失概率；
++- 归因：使用未校准的 XGBoost（TreeExplainer）计算，单位为对数几率（log-odds），
++  output_value = base_value + Σ SHAP，与校准后的概率同向但不等于概率；
++- 特征：prepare_features 派生特征后按 bundle["feature_columns"] 重排列，
++  缺失列补 NaN 交由管道内中位数填补，多出的列直接丢弃。
++"""
+ from __future__ import annotations
+ 
+ import numpy as np
+@@ -9,6 +18,12 @@ from backend.ml.risk import retention_advice, risk_level
+ 
+ 
+ class ChurnPredictor:
++    """单客户与批量预测的统一入口。
++
++    参数 bundle：ArtifactStore.load_active() 返回的模型产物字典，
++    必须包含 model、calibrated_model（可选）、feature_columns。
++    """
++
+     def __init__(self, bundle: dict):
+         self.bundle = bundle
+         self.model = bundle["model"]
+@@ -17,10 +32,19 @@ class ChurnPredictor:
+         self.explainer = shap.TreeExplainer(self.model.named_steps["classifier"])
+ 
+     def _matrix(self, frame: pd.DataFrame) -> pd.DataFrame:
++        """原始记录 → 与训练时列顺序一致的数值矩阵（缺失列补 NaN）。"""
+         features = prepare_features(frame)
+         return features.reindex(columns=self.feature_columns)
+ 
+     def predict(self, frame: pd.DataFrame) -> dict:
++        """单客户预测（frame 必须恰好 1 行）。
++
++        返回：
++        - probability：校准后流失概率；risk_level：按 0.4/0.7 归档；
++        - top_features：按 |SHAP| 降序的前 12 个特征贡献（含原始取值）；
++        - base_value：SHAP 基线期望值（对数几率）；output_value = base_value + ΣSHAP；
++        - advice：基于概率与正负归因规则生成的中文挽留建议。
++        """
+         if len(frame) != 1:
+             raise ValueError("单客户预测需要且只能输入一条记录")
+         matrix = self._matrix(frame)
+@@ -49,6 +73,10 @@ class ChurnPredictor:
+         }
+ 
+     def predict_batch(self, frame: pd.DataFrame) -> tuple[np.ndarray, pd.DataFrame]:
++        """批量预测：返回 (校准后概率数组, 对齐后的特征矩阵)。
++
++        特征矩阵一并返回，因为批量预测还需用它的原始取值拼装 SHAP 归因明细。
++        """
+         matrix = self._matrix(frame)
+         probabilities = self.probability_model.predict_proba(matrix)[:, 1]
+         return probabilities, matrix
+diff --git a/backend/ml/preprocessing.py b/backend/ml/preprocessing.py
+index ae7dd00..3a8bda7 100644
+--- a/backend/ml/preprocessing.py
++++ b/backend/ml/preprocessing.py
+@@ -1,11 +1,24 @@
++"""数据预处理：原始 CSV → 可建模数值矩阵，以及字段级数据质量报告。
++
++处理链路：
++1. 列名去空格、丢弃 Excel 导出的 Unnamed 空列、按客户 ID 去重；
++2. 全部特征转数值，无穷大转缺失；
++3. 业务哨兵值 -1（表示“未知/无记录”）按缺失处理，负的天数/费用视为异常也置缺失；
++4. 派生 5 个业务特征（变化率与均值类），供 XGBoost 与前端表单共用；
++5. 缺失值不在这一步填补，而是在训练管道中用中位数 imputer 完成，
++   保证训练、单客户预测、批量预测三处口径完全一致。
++"""
+ from __future__ import annotations
+ 
+ import numpy as np
+ import pandas as pd
+ 
++# 标识列与监督标签列：建模时必须剔除 ID，并单独取出标签
+ ID_COLUMN = "客户ID"
+ LABEL_COLUMN = "是否流失"
+ 
++# 派生特征表：键为模型内使用的英文特征名，值为数据集中对应的原始中文列
++# 两个“百分比变化”列除以 100，把百分数换算成小数比例，便于模型与前端展示统一
+ ENGINEERED_FEATURES = {
+     "usage_change_rate": "当月使用分钟数与前三个月平均值的百分比变化",
+     "monthly_fee_change_rate": "当月费用与前三个月平均值的百分比变化",
+@@ -45,13 +58,21 @@ NEGATIVE_INVALID_COLUMNS = frozenset({"当前设备使用天数", "平均月费
+ 
+ 
+ def clean_dataframe(frame: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
++    """结构性清洗：统一列名、删空列、去重。
++
++    输入：原始 DataFrame（上传文件或 CSV 读取结果）。
++    输出：(清洗后 DataFrame, 报告)，报告含清洗前后行数、去重条数、缺失值总数与列数。
++    说明：只做行级/列级结构清洗，不做缺失填补与特征派生，避免影响后续建模口径。
++    """
+     data = frame.copy()
+     data.columns = [str(column).strip() for column in data.columns]
+     rows_before = len(data)
++    # 丢弃 pandas 读取 Excel 时生成的 “Unnamed: 3” 一类空列
+     data = data.loc[:, ~data.columns.str.match(r"^Unnamed(?::|\s|$)")]
+     data = data.dropna(axis=1, how="all")
+     duplicates_removed = 0
+     if ID_COLUMN in data.columns:
++        # 有客户 ID 时按 ID 去重（保留首次出现），否则按整行去重
+         duplicates_removed = int(data[ID_COLUMN].duplicated().sum())
+         data = data.drop_duplicates(subset=[ID_COLUMN], keep="first")
+     else:
+@@ -73,6 +94,10 @@ def _number(value):
+ 
+ 
+ def _field_profile(series: pd.Series) -> dict:
++    """单字段画像：缺失（含无穷值）、唯一值数、非数值个数、-1 哨兵个数与数值统计。
++
++    非数值与无穷值都会计入 missing，避免下游统计被异常值污染。
++    """
+     numeric = pd.to_numeric(series, errors="coerce")
+     finite = numeric[np.isfinite(numeric)]
+     infinite = int(np.isinf(numeric).sum())
+@@ -100,10 +125,21 @@ def _field_profile(series: pd.Series) -> dict:
+ 
+ 
+ def _dataset_profile(frame: pd.DataFrame) -> dict:
++    """整表画像：逐字段调用 _field_profile，供质量报告表格展示。"""
+     return {"row_count": int(len(frame)), "fields": [_field_profile(frame[column]) for column in frame.columns]}
+ 
+ 
+ def _population_stability_index(train: pd.Series, test: pd.Series) -> float | None:
++    """计算训练集与预测集之间的 PSI（群体稳定性指数），衡量分布漂移。
++
++    算法步骤：
++    1. 以训练集的 10 个分位点（0%、10%…100%）作为分箱边界，首尾改为 ±∞；
++    2. 分别统计训练/预测样本落在各箱的比例作为期望分布与真实分布；
++    3. 比例下限截断到 1e-6 防止除零/取对数发散；
++    4. PSI = Σ (实际比例 - 期望比例) × ln(实际比例 / 期望比例)。
++    返回 None 表示样本过少或训练值几乎恒定，无法计算。
++    经验判读：< 0.1 稳定，0.1–0.25 轻微漂移，≥ 0.25 显著漂移。
++    """
+     train_values = pd.to_numeric(train, errors="coerce")
+     test_values = pd.to_numeric(test, errors="coerce")
+     train_values = train_values[np.isfinite(train_values)].to_numpy(dtype=float)
+@@ -123,6 +159,15 @@ def _population_stability_index(train: pd.Series, test: pd.Series) -> float | No
+ 
+ 
+ def build_quality_report(train: pd.DataFrame, test: pd.DataFrame | None = None) -> dict:
++    """构建训练/预测数据质量报告。
++
++    参数 train：训练集（含标签）；test：预测集，可为 None。
++    输出：
++    - train / test：两表各自的字段画像；
++    - schema：预测集相对训练集缺失/多余的字段与类型不一致字段；
++    - drift：共同数值字段的 PSI 与漂移判定，按 PSI 降序；
++    - drift_note：判读口径说明，直接展示在前端表格上方。
++    """
+     train_columns = {column for column in train.columns if column != LABEL_COLUMN}
+     if test is None or test.empty:
+         return {
+@@ -160,6 +205,17 @@ def build_quality_report(train: pd.DataFrame, test: pd.DataFrame | None = None)
+ 
+ 
+ def prepare_features(frame: pd.DataFrame) -> pd.DataFrame:
++    """原始记录 → 模型输入特征矩阵。
++
++    输入：含中文原始字段的 DataFrame（训练集、预测集或单客户记录均可）。
++    输出：仅含数值列的 DataFrame，列顺序与训练时一致（批量预测会再按 bundle 重排）。
++    处理步骤：
++    1. 去掉客户 ID 与标签列，丢弃全空列；
++    2. 全部转数值，非数值/无穷值变为缺失；
++    3. 业务哨兵值 -1 与非法负值按缺失处理（见文件顶部常量说明）；
++    4. 追加 ENGINEERED_FEATURES 中的 5 个派生特征（原始列存在时）。
++    注意：本函数不做缺失填补，填补统一交给训练管道中的 SimpleImputer。
++    """
+     data = frame.copy()
+     data.columns = [str(column).strip() for column in data.columns]
+     data = data.loc[:, ~data.columns.str.match(r"^Unnamed(?::|\s|$)")]
+diff --git a/backend/ml/report.py b/backend/ml/report.py
+index 3ed7874..bba1141 100644
+--- a/backend/ml/report.py
++++ b/backend/ml/report.py
+@@ -1,3 +1,8 @@
++"""模型评估摘要导出：把版本元数据、解释性评估与敏感性实验拼成 Markdown 文档。
++
++生成的内容直接对应论文“模型评估”章节可引用的表格：
++指标对比、混淆矩阵、交叉验证、解释性评估、参数敏感性，末尾附口径与使用限制说明。
++"""
+ from __future__ import annotations
+ 
+ 
+@@ -20,6 +25,14 @@ def _percent(value, digits: int = 2) -> str:
+ 
+ 
+ def build_evaluation_report(metadata: dict, explainability: dict | None = None, sensitivity: dict | None = None) -> str:
++    """拼装 Markdown 格式的评估摘要。
++
++    参数：
++    - metadata：模型版本元数据（指标、划分、阈值、校准等）；
++    - explainability：解释性评估结果，缺省时跳过该节；
++    - sensitivity：最近一次参数敏感性实验结果，缺省时跳过该节。
++    返回：Markdown 文本，由 /api/model/evaluation-report 以附件形式下载。
++    """
+     lines: list[str] = ["# 模型评估摘要", ""]
+     lines.append(f"- 模型版本：`{metadata.get('version', '—')}`")
+     lines.append(f"- 模型名称：{metadata.get('model_name', 'XGBoost')}")
+diff --git a/backend/ml/risk.py b/backend/ml/risk.py
+index d534abd..8779bc1 100644
+--- a/backend/ml/risk.py
++++ b/backend/ml/risk.py
+@@ -1,4 +1,13 @@
++"""风险分级与挽留建议。
++
++风险阈值 0.4 / 0.7 与训练元数据 risk_thresholds、前端 utils/format.js 的 riskLevel
++保持一致；如需调整必须三处同步，否则会出现前后端分级不一致。
++"""
++from __future__ import annotations
++
++
+ def risk_level(probability: float) -> str:
++    """按校准后概率归档：≥0.7 高风险，≥0.4 中风险，其余低风险。"""
+     if probability >= 0.7:
+         return "高风险"
+     if probability >= 0.4:
+@@ -7,6 +16,12 @@ def risk_level(probability: float) -> str:
+ 
+ 
+ def _actionable_feature(item: dict) -> tuple[str, str] | None:
++    """把一条 SHAP 归因翻译成“可解释原因 + 可执行动作”。
++
++    按特征名关键词归类到客服、掉线、费用、用量、设备五类业务动作；
++    百分比类特征乘以 100 后带 % 展示，数值类保留两位小数。
++    无法归类时返回 None，由调用方跳过，避免生成空泛建议。
++    """
+     name = str(item.get("feature", ""))
+     label = name
+     unit = ""
+@@ -52,6 +67,16 @@ def _actionable_feature(item: dict) -> tuple[str, str] | None:
+ 
+ 
+ def retention_advice(probability: float, top_features: list[dict]) -> str:
++    """根据概率等级与 SHAP 方向生成中文挽留建议。
++
++    输入：
++    - probability：校准后流失概率；
++    - top_features：[{feature, feature_value, shap_value}]，按 |SHAP| 降序。
++    规则：
++    - SHAP > 0 视为推高流失的因素，作为“风险原因 + 建议动作”；
++    - SHAP < 0 视为保护因素，仅在低风险或结尾处点明以维持体验；
++    - 高风险用“优先挽留”，中风险用“主动关注”措辞，低风险给出保持类建议。
++    """
+     level = risk_level(probability)
+     positive = [item for item in top_features if item.get("shap_value", 0) > 0]
+     negative = [item for item in top_features if item.get("shap_value", 0) < 0]
+diff --git a/backend/ml/sensitivity.py b/backend/ml/sensitivity.py
+index bd73924..b1693a0 100644
+--- a/backend/ml/sensitivity.py
++++ b/backend/ml/sensitivity.py
+@@ -1,3 +1,10 @@
++"""参数敏感性实验：只改变 XGBoost 最大树深，观察模型表现与耗时变化。
++
++控制变量设计：
++- 数据拆分（50% 拟合 / 25% 校准 / 25% 内部验证，分层 + random_state=42）与主训练完全一致；
++- 其余超参数、Sigmoid 校准与阈值优化规则保持不变；
++- 指标统一取自内部验证集，因此不同树深之间的差异只来自模型复杂度。
++"""
+ from __future__ import annotations
+ 
+ import time
+@@ -15,6 +22,15 @@ DEFAULT_DEPTHS = (6, 8, 10, 12, 14, 16)
+ 
+ 
+ def evaluate_depth_sensitivity(frame: pd.DataFrame, depths=DEFAULT_DEPTHS, quick: bool = False, progress=None) -> dict:
++    """遍历树深取值，逐档训练、校准、选阈值并评估。
++
++    参数：
++    - frame：训练数据；
++    - depths：待比较的最大树深列表，默认 6–16；
++    - quick：True 时用少量树快速跑通；
++    - progress：可选回调 progress(已完成档数, 总档数, 当前树深)，用于前端进度展示。
++    返回：每档的 AUC/PR-AUC/Recall/Precision/F1/KS/Brier/阈值/训练秒数，以及实验口径说明。
++    """
+     cleaned, _ = clean_dataframe(frame)
+     labels = pd.to_numeric(cleaned[LABEL_COLUMN], errors="raise").astype(int)
+     features = prepare_features(cleaned)
+diff --git a/backend/ml/threshold_curve.py b/backend/ml/threshold_curve.py
+index e0d04ed..d067fd4 100644
+--- a/backend/ml/threshold_curve.py
++++ b/backend/ml/threshold_curve.py
+@@ -1,3 +1,10 @@
++"""分类阈值-指标权衡曲线：说明“阈值为什么定在这里”。
++
++做法：复用当前上线模型（校准后）在内部验证集上的概率，按 0.05–0.90 等距扫描阈值，
++逐点计算召回率、精确率、F1 与被判为流失的比例。
++说明：为避免极端阈值下样本过少导致指标失真，预测人数少于 min(5, 0.5% 验证集) 的点被略去；
++该曲线用于展示取舍关系，业务阈值仍以校准集上的最低召回约束优化结果为准。
++"""
+ from __future__ import annotations
+ 
+ from datetime import datetime, timezone
+@@ -10,6 +17,7 @@ from backend.ml.preprocessing import LABEL_COLUMN, clean_dataframe, prepare_feat
+ 
+ 
+ def _metrics_at(threshold: float, labels: np.ndarray, probabilities: np.ndarray) -> dict:
++    """计算单一阈值下的混淆计数派生指标（召回率、精确率、F1 与预测为正的比例）。"""
+     predicted = probabilities >= threshold
+     positive = labels == 1
+     true_positive = int(np.sum(predicted & positive))
+@@ -28,6 +36,14 @@ def _metrics_at(threshold: float, labels: np.ndarray, probabilities: np.ndarray)
+ 
+ 
+ def build_threshold_curve(frame: pd.DataFrame, bundle: dict, step: float = 0.025) -> dict:
++    """生成阈值曲线。
++
++    参数：
++    - frame：训练数据（含标签），内部按与训练一致的 75/25 分层拆分取验证部分；
++    - bundle：当前上线模型产物，使用其中的 calibrated_model 输出概率；
++    - step：扫描步长，默认 0.025（即 0.05、0.075、0.10 …）。
++    返回：曲线点集、当前阈值下的指标（selected）、模型版本、验证集行数与口径说明。
++    """
+     cleaned, _ = clean_dataframe(frame)
+     labels = pd.to_numeric(cleaned[LABEL_COLUMN], errors="raise").astype(int).to_numpy()
+     features = prepare_features(cleaned)
+diff --git a/backend/ml/training.py b/backend/ml/training.py
+index b13ca35..6d73e76 100644
+--- a/backend/ml/training.py
++++ b/backend/ml/training.py
+@@ -1,3 +1,12 @@
++"""模型训练主流程：分层切分 → 双模型拟合 → Sigmoid 概率校准 → 阈值优化 → 评估与 SHAP 归因。
++
++数据划分采用三层结构（均按标签分层，random_state=42 保证可复现）：
++    全部训练数据
++    ├── 拟合集 50%      ：训练 XGBoost 与逻辑回归
++    ├── 校准集 25%      ：拟合 Platt Sigmoid，并对校准后概率选择分类阈值
++    └── 内部验证集 25%  ：只用于最终指标计算（未参与拟合、校准、阈值选择）
++最终产物写入 artifacts/<版本号>/：model.joblib（bundle）、metadata.json、explanations.json。
++"""
+ from __future__ import annotations
+ 
+ import hashlib
+@@ -40,6 +49,10 @@ from backend.ml.preprocessing import (
+ 
+ 
+ def _json_value(value):
++    """递归把 numpy 类型（ndarray / float32 / int64 等）转换为原生 Python 类型。
++
++    joblib 产物可以保存 numpy 对象，但 metadata.json 与接口响应必须是标准 JSON。
++    """
+     if isinstance(value, dict):
+         return {key: _json_value(item) for key, item in value.items()}
+     if isinstance(value, (list, tuple)):
+@@ -52,6 +65,10 @@ def _json_value(value):
+ 
+ 
+ def _curve_points(x, y, limit=160):
++    """把曲线坐标抽稀到最多 limit 个点，避免 ROC/PR 全量点撑大接口响应。
++
++    点数超过上限时按等间距取索引，保留曲线整体形状与首尾端点。
++    """
+     if len(x) <= limit:
+         indices = np.arange(len(x))
+     else:
+@@ -60,6 +77,15 @@ def _curve_points(x, y, limit=160):
+ 
+ 
+ def evaluate_model(model: Pipeline, matrix: pd.DataFrame, labels: pd.Series, threshold: float = 0.5) -> dict:
++    """在给定数据集上计算二分类评估指标。
++
++    输入：
++    - model：已校准的分类器（predict_proba 输出正类概率）；
++    - matrix / labels：特征矩阵与真实标签；
++    - threshold：判定为正类的概率阈值，默认 0.5，本系统实际传入校准集选出的阈值。
++    输出：AUC、PR-AUC、Recall、Precision、F1、Brier（概率校准误差）、KS（TPR-FPR 最大值）、
++          混淆矩阵，以及抽稀后的 ROC / PR 曲线点，供前端直接绘图。
++    """
+     probabilities = model.predict_proba(matrix)[:, 1]
+     predictions = (probabilities >= threshold).astype(int)
+     false_positive, true_positive, _ = roc_curve(labels, probabilities)
+@@ -81,6 +107,19 @@ def evaluate_model(model: Pipeline, matrix: pd.DataFrame, labels: pd.Series, thr
+ 
+ 
+ def optimize_threshold(labels, probabilities, min_recall: float = 0.75) -> dict:
++    """在校准集上选择分类阈值。
++
++    业务背景：流失预测更怕漏判（把会流失的客户判成不流失），因此先约束召回率，
++    再在满足约束的阈值中挑 F1 最高的一个。
++
++    算法步骤（全向量化，避免逐阈值遍历样本）：
++    1. 候选阈值 = 全部去重后的预测概率 + 0 与 1；
++    2. 按概率降序排列，用累积和得到“阈值取 t 时被预测为正的样本中真实正例数”；
++    3. 由累积正例数换算每个阈值的 recall / precision / F1；
++    4. 过滤出 recall ≥ min_recall 的候选（若无满足项则退化为全部候选）；
++    5. np.lexsort 依次比较 F1 → precision → recall → 阈值（大者优先），取最优。
++    返回：阈值及该阈值下的召回率、精确率、F1、约束是否达成与优化口径说明。
++    """
+     labels = np.asarray(labels, dtype=int)
+     probabilities = np.asarray(probabilities, dtype=float)
+     thresholds = np.unique(np.concatenate(([0.0], probabilities, [1.0])))
+@@ -122,6 +161,17 @@ def optimize_threshold(labels, probabilities, min_recall: float = 0.75) -> dict:
+ 
+ 
+ def train_models(frame: pd.DataFrame, output_dir: str | Path, quick: bool = False) -> dict:
++    """训练并评估 XGBoost 主模型与逻辑回归基线，生成一个新模型版本。
++
++    参数：
++    - frame：训练数据（含“是否流失”标签，取值 0/1）；
++    - output_dir：模型产物根目录（artifacts/）；
++    - quick：True 时使用小参数（24 棵树、深度 4、2 折交叉验证、300 样本 SHAP），
++      仅用于冒烟测试与自动 bootstrap，正式答辩指标应使用 quick=False。
++
++    返回：版本号、两模型指标、交叉验证结果、特征列表、全局 SHAP、阈值与校准信息等，
++          同时落盘 model.joblib / metadata.json / explanations.json。
++    """
+     cleaned, cleaning_report = clean_dataframe(frame)
+     if LABEL_COLUMN not in cleaned.columns:
+         raise ValueError(f"训练数据必须包含标签字段：{LABEL_COLUMN}")
+@@ -132,15 +182,20 @@ def train_models(frame: pd.DataFrame, output_dir: str | Path, quick: bool = Fals
+     if features.shape[1] == 0:
+         raise ValueError("没有可用于训练的特征")
+ 
++    # 第一步：先切出 25% 内部验证集，剩余 75% 作为开发集
+     development_x, validation_x, development_y, validation_y = train_test_split(
+         features, labels, test_size=0.25, random_state=42, stratify=labels
+     )
++    # 第二步：开发集再按 1/3 切分，得到 50% 拟合集与 25% 校准集
++    # stratify 保证三个子集的正负样本比例与总体一致，避免小样本类别失衡
+     fit_x, calibration_x, fit_y, calibration_y = train_test_split(
+         development_x, development_y, test_size=1 / 3, random_state=42, stratify=development_y
+     )
++    # 负正样本比作为 scale_pos_weight，抵消流失样本偏少带来的预测偏置
+     class_ratio = float((fit_y == 0).sum() / max((fit_y == 1).sum(), 1))
+     xgboost = Pipeline(
+         [
++            # 中位数填补放在管道内，保证训练与推理使用同一套填补统计量
+             ("imputer", SimpleImputer(strategy="median")),
+             (
+                 "classifier",
+@@ -162,6 +217,7 @@ def train_models(frame: pd.DataFrame, output_dir: str | Path, quick: bool = Fals
+             ),
+         ]
+     )
++    # 基线模型：中位数填补 + 标准化 + 类别平衡的逻辑回归，用于对比判别能力
+     logistic = Pipeline(
+         [
+             ("imputer", SimpleImputer(strategy="median")),
+@@ -171,6 +227,7 @@ def train_models(frame: pd.DataFrame, output_dir: str | Path, quick: bool = Fals
+     )
+     xgboost.fit(fit_x, fit_y)
+     logistic.fit(fit_x, fit_y)
++    # 固定配置的分层 K 折交叉验证：只在拟合集上做，用于观察稳定性，不参与调参
+     folds = 2 if quick else 3
+     splitter = StratifiedKFold(n_splits=folds, shuffle=True, random_state=42)
+     cross_validation = {}
+@@ -184,14 +241,19 @@ def train_models(frame: pd.DataFrame, output_dir: str | Path, quick: bool = Fals
+             "note": "仅在拟合集上进行固定配置交叉验证，用于稳定性观察，不等同于嵌套调参评估",
+         }
+ 
++    # 第三步：Sigmoid（Platt）概率校准
++    # cv="prefit" 表示模型已训练好，这里只用校准集拟合一个一维逻辑回归，
++    # 把 XGBoost 的原始输出分数映射为更可信的流失概率，不改变树结构。
+     calibrated_xgboost = CalibratedClassifierCV(xgboost, method="sigmoid", cv="prefit")
+     calibrated_logistic = CalibratedClassifierCV(logistic, method="sigmoid", cv="prefit")
+     calibrated_xgboost.fit(calibration_x, calibration_y)
+     calibrated_logistic.fit(calibration_x, calibration_y)
++    # 第四步：在校准集上分别优化两个模型的分类阈值（最低召回率 0.75）
+     threshold_optimization = {
+         "xgboost": optimize_threshold(calibration_y, calibrated_xgboost.predict_proba(calibration_x)[:, 1]),
+         "logistic_regression": optimize_threshold(calibration_y, calibrated_logistic.predict_proba(calibration_x)[:, 1]),
+     }
++    # 第五步：用未参与训练/校准/阈值选择的内部验证集计算最终指标
+     metrics = {
+         "xgboost": evaluate_model(
+             calibrated_xgboost, validation_x, validation_y, threshold_optimization["xgboost"]["threshold"]
+@@ -200,10 +262,14 @@ def train_models(frame: pd.DataFrame, output_dir: str | Path, quick: bool = Fals
+             calibrated_logistic, validation_x, validation_y, threshold_optimization["logistic_regression"]["threshold"]
+         ),
+     }
++    # 第六步：SHAP 全局归因与蜂群图样本
++    # 说明：解释对象是未校准的 XGBoost 分类器，SHAP 单位为对数几率（log-odds）；
++    # 先做与训练一致的中位数填补再计算，保证特征矩阵对齐。
+     sample = validation_x.sample(n=min(180 if quick else 300, len(validation_x)), random_state=42)
+     transformed = xgboost.named_steps["imputer"].transform(sample)
+     explainer = shap.TreeExplainer(xgboost.named_steps["classifier"])
+     shap_values = np.asarray(explainer.shap_values(transformed))
++    # 全局重要性 = 每个特征 |SHAP| 在样本上的均值，按降序排列
+     mean_values = np.abs(shap_values).mean(axis=0)
+     global_shap = sorted(
+         [
+@@ -213,6 +279,7 @@ def train_models(frame: pd.DataFrame, output_dir: str | Path, quick: bool = Fals
+         key=lambda item: item["importance"],
+         reverse=True,
+     )
++    # 蜂群图长表：每个样本 × 每个特征一条 {特征, 原始取值, SHAP 值}
+     swarm = []
+     for row_index in range(min(120 if quick else 300, len(sample))):
+         for feature_index, name in enumerate(features.columns):
+@@ -224,6 +291,7 @@ def train_models(frame: pd.DataFrame, output_dir: str | Path, quick: bool = Fals
+                 }
+             )
+ 
++    # 第七步：落盘。版本号 v+UTC 微秒时间戳；训练数据哈希用于溯源
+     version = datetime.now(timezone.utc).strftime("v%Y%m%d%H%M%S%f")
+     version_dir = Path(output_dir) / version
+     version_dir.mkdir(parents=True, exist_ok=False)
+@@ -244,6 +312,7 @@ def train_models(frame: pd.DataFrame, output_dir: str | Path, quick: bool = Fals
+         "threshold": threshold_optimization["xgboost"]["threshold"],
+         "threshold_optimization": threshold_optimization,
+         "calibration": {"method": "sigmoid", "rows": int(len(calibration_x)), "fitted_on": "校准集"},
++        # 风险分级阈值：与 backend/ml/risk.py、前端 utils/format.js 保持一致
+         "risk_thresholds": {"medium": 0.4, "high": 0.7},
+         "evaluation_scope": "内部验证集（未参与模型拟合、概率校准或阈值选择）",
+         "cleaning_report": cleaning_report,
+@@ -256,6 +325,7 @@ def train_models(frame: pd.DataFrame, output_dir: str | Path, quick: bool = Fals
+         "metrics": metrics,
+         "cross_validation": cross_validation,
+     }
++    # bundle 是运行时唯一的模型入口：预测用 calibrated_model，SHAP 用未校准的 model
+     bundle = {
+         "model": xgboost,
+         "baseline_model": logistic,
+@@ -274,6 +344,7 @@ def train_models(frame: pd.DataFrame, output_dir: str | Path, quick: bool = Fals
+         json.dumps(_json_value({"global": global_shap, "swarm": swarm}), ensure_ascii=False),
+         encoding="utf-8",
+     )
++    # 返回给前端的结果与 metadata 对齐，便于训练完成后直接展示候选模型指标
+     return _json_value(
+         {
+             "version": version,
+diff --git a/backend/schemas.py b/backend/schemas.py
+index e2f0078..95e2ac3 100644
+--- a/backend/schemas.py
++++ b/backend/schemas.py
+@@ -1,9 +1,17 @@
++"""接口数据模型与统一响应信封。
++
++所有业务接口都返回 {"code": 200, "message": "success", "data": ...} 结构，
++前端 axios 拦截器据此统一拆包；错误则使用 FastAPI 默认的 {"detail": "..."}，
++前端 getErrorMessage() 兼容两种形态。
++"""
+ from typing import Any
+ 
+ from pydantic import BaseModel, Field
+ 
+ 
+ class LoginRequest(BaseModel):
++    """登录请求：用户名 1–60 字符，密码 1–128 字符。"""
++
+     username: str = Field(min_length=1, max_length=60)
+     password: str = Field(min_length=1, max_length=128)
+ 
+@@ -14,26 +22,37 @@ class PasswordChangeRequest(BaseModel):
+ 
+ 
+ class RegisterRequest(BaseModel):
++    """注册请求：用户名至少 3 字符；密码至少 8 位（bcrypt 上限 72 字节）。"""
++
+     username: str = Field(min_length=3, max_length=60)
+     password: str = Field(min_length=8, max_length=72)
+ 
+ 
+ class SinglePredictRequest(BaseModel):
++    """单客户预测请求：record 为原始字段字典（键为中文列名）。"""
++
+     record: dict[str, Any]
+ 
+ 
+ class TrainRequest(BaseModel):
++    """训练/实验请求：quick=True 时用小参数快速跑通流程（演示与测试用）。"""
++
+     quick: bool = False
+ 
+ 
+ class VersionRequest(BaseModel):
++    """版本切换/恢复请求：version 为模型版本号或数据版本号。"""
++
+     version: str
+ 
+ 
+ class DataConfirmRequest(BaseModel):
++    """数据确认请求：saved_name 为暂存文件名，kind 区分训练数据与预测数据。"""
++
+     saved_name: str = Field(min_length=1, max_length=255)
+     kind: str = Field(pattern="^(train|predict)$")
+ 
+ 
+ def success(data: Any) -> dict:
++    """包装成功响应信封。"""
+     return {"code": 200, "message": "success", "data": data}
+diff --git a/backend/security.py b/backend/security.py
+index 6b52866..146a734 100644
+--- a/backend/security.py
++++ b/backend/security.py
+@@ -1,3 +1,10 @@
++"""安全基础：口令哈希与 JWT 签发/校验。
++
++口令采用 PBKDF2-HMAC-SHA256（随机 16 字节盐，18 万次迭代），
++存储格式为 "迭代次数$盐$摘要"（URL 安全 Base64），校验时用常量时间比较防时序攻击。
++令牌为 HS256 签名的 JWT，载荷含 sub（用户名）、role 与 12 小时过期时间。
++SECRET_KEY 可用环境变量 CHURN_SECRET_KEY 覆盖，默认值仅适合本地演示。
++"""
+ from __future__ import annotations
+ 
+ import base64
+@@ -14,6 +21,7 @@ ITERATIONS = 180_000
+ 
+ 
+ def hash_password(password: str) -> str:
++    """生成可入库的口令摘要字符串（每次调用因随机盐而不同）。"""
+     salt = os.urandom(16)
+     digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, ITERATIONS)
+     encode = lambda value: base64.urlsafe_b64encode(value).decode().rstrip("=")
+@@ -21,6 +29,10 @@ def hash_password(password: str) -> str:
+ 
+ 
+ def verify_password(password: str, stored: str) -> bool:
++    """按存储串中的迭代次数与盐重算摘要，并用 compare_digest 常量时间比较。
++
++    格式非法时返回 False 而不抛异常，调用方无需额外捕获。
++    """
+     try:
+         iterations, salt_text, digest_text = stored.split("$", 2)
+         decode = lambda value: base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+@@ -31,10 +43,12 @@ def verify_password(password: str, stored: str) -> bool:
+ 
+ 
+ def create_access_token(username: str, role: str) -> str:
++    """签发 12 小时有效的访问令牌；role 随令牌下发，前端据此控制管理员按钮显隐。"""
+     now = datetime.now(timezone.utc)
+     payload = {"sub": username, "role": role, "iat": now, "exp": now + timedelta(hours=12)}
+     return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
+ 
+ 
+ def decode_access_token(token: str) -> dict:
++    """校验签名与过期时间并返回载荷；失败抛 jwt.PyJWTError，由依赖层转 401。"""
+     return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+diff --git a/backend/services.py b/backend/services.py
+index e34394b..d937311 100644
+--- a/backend/services.py
++++ b/backend/services.py
+@@ -1,3 +1,15 @@
++"""业务服务层：数据版本管理、四类后台任务与预测/解释服务。
++
++本模块是路由与算法之间的粘合层，包含五类服务：
++- DataService：CSV 读取缓存、上传校验清洗、数据快照与版本指针；
++- TrainingJobService：模型训练后台任务（串行执行，前端轮询状态）；
++- PredictionService：单客户/批量预测落库，以及总览、风险名单、SHAP 解释、导出等查询；
++- BatchPredictionJobService：批量预测后台任务（带进度上报）；
++- SensitivityJobService / FeatureSelectionJobService：参数敏感性与 Lasso 特征筛选实验。
++
++后台任务统一采用“单 worker 线程池 + 内存任务表 + 互斥锁”的轻量实现：
++同一类任务同时只允许一个在跑，任务状态（queued/running/succeeded/failed）由前端轮询获取。
++"""
+ from __future__ import annotations
+ 
+ import hashlib
+@@ -28,10 +40,22 @@ from backend.ml.training import train_models
+ 
+ 
+ def records(frame: pd.DataFrame) -> list[dict]:
++    """把 DataFrame 转成可直接 JSON 序列化的记录列表（保留中文、NaN 转 null）。"""
+     return json.loads(frame.to_json(orient="records", force_ascii=False))
+ 
+ 
+ class DataService:
++    """训练/预测数据的读写与版本管理。
++
++    文件布局：
++        数据集/train.csv、数据集/test.csv     # 当前生效数据
++        data/uploads/                        # 上传暂存区（确认前不影响生效数据）
++        data/versions/d<20位时间戳>/         # 每次确认替换生成一个不可变快照
++            train.csv | test.csv + metadata.json
++        data/versions/active.json            # {"version": 训练版本, "predict_version": 预测版本}
++    训练数据与预测数据各自维护版本指针，互不影响。
++    """
++
+     def __init__(self, train_path: Path, test_path: Path, upload_dir: Path):
+         self.train_path = train_path
+         self.test_path = test_path
+@@ -41,28 +65,42 @@ class DataService:
+ 
+     @property
+     def version_pointer(self) -> Path:
++        """数据版本指针文件（与上传目录同级）。"""
+         return self.versions_dir / "active.json"
+ 
+     @staticmethod
+     @lru_cache(maxsize=8)
+     def _read_cached(path: str, modified: int) -> pd.DataFrame:
++        """按“路径 + 文件修改时间(ns)”缓存原始 DataFrame。
++
++        键里带 mtime，任何一次数据替换都会让旧缓存自然失效，无需手工清理；
++        最多缓存 8 个文件，足够覆盖 train/test 与其相邻版本。
++        """
+         return pd.read_csv(path)
+ 
+     def _read(self, path: Path) -> pd.DataFrame:
++        """读取 CSV 并返回副本，避免调用方修改污染缓存对象。"""
+         if not path.is_file():
+             return pd.DataFrame()
+         return self._read_cached(str(path), path.stat().st_mtime_ns).copy()
+ 
+     def train(self) -> pd.DataFrame:
++        """当前训练数据（含标签列“是否流失”）。"""
+         return self._read(self.train_path)
+ 
+     def test(self) -> pd.DataFrame:
++        """当前待预测数据（无标签，仅用于批量预测演示）。"""
+         return self._read(self.test_path)
+ 
+     def test_exists(self) -> bool:
++        """判断预测数据文件是否存在且非空。"""
+         return self.test_path.is_file() and self.test_path.stat().st_size > 0
+ 
+     def overview(self) -> dict:
++        """数据概览：规模、缺失、重复 ID、标签分布、前 8 行预览与质量报告。
++
++        供“数据与模型”页的数据资产面板使用，同时返回当前生效数据版本号。
++        """
+         train = self.train()
+         test = self.test()
+         test_has_data = self.test_exists() and len(test) > 0
+@@ -87,6 +125,7 @@ class DataService:
+         return overview
+ 
+     def sample(self) -> dict:
++        """取预测数据首行作为“演示客户”，供单客户预测页一键填表。"""
+         if not self.test_exists():
+             return {"customer_id": None, "record": {}}
+         test = self.test()
+@@ -99,6 +138,11 @@ class DataService:
+ 
+     @staticmethod
+     def parse_content(filename: str, content: bytes) -> pd.DataFrame:
++        """按扩展名把上传字节流解析为 DataFrame。
++
++        仅接受 .csv/.xlsx/.xls；解析失败或结果为空时抛 ValueError，
++        由路由层统一转换为 422 错误提示。
++        """
+         suffix = Path(filename).suffix.lower()
+         if suffix not in {".csv", ".xlsx", ".xls"}:
+             raise ValueError("仅支持 CSV、XLSX 或 XLS 文件")
+@@ -117,20 +161,33 @@ class DataService:
+ 
+     @classmethod
+     async def parse_upload(cls, file: UploadFile) -> tuple[pd.DataFrame, bytes]:
++        """读取上传文件并解析，返回 (DataFrame, 原始字节)，原始字节用于暂存落盘。"""
+         content = await file.read()
+         return cls.parse_content(file.filename or "", content), content
+ 
+     def save_upload(self, filename: str, content: bytes) -> str:
++        """把上传内容写入暂存区，返回带时间戳前缀的安全文件名。
++
++        文件名中除字母数字、下划线、点、短横线、中文外的字符统一替换为下划线，
++        并加 UTC 微秒时间戳前缀，避免同名覆盖与路径穿越。
++        """
+         safe_name = re.sub(r"[^\w.\-\u4e00-\u9fff]", "_", filename or "data.csv")
+         path = self.upload_dir / f"{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}_{safe_name}"
+         path.write_bytes(content)
+         return path.name
+ 
+     def validate_upload(self, kind: str, frame: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
++        """上传数据校验：清洗 → 训练数据还需校验标签 → 校验字段齐备。
++
++        参数 kind："train" 表示替换训练数据，"predict" 表示替换待预测数据。
++        返回 (清洗后的 DataFrame, 清洗报告)；任一项不满足即抛 ValueError。
++        校验字段时以当前训练数据的列（除标签外）为基准，保证与模型输入一致。
++        """
+         if kind not in {"train", "predict"}:
+             raise ValueError("kind 必须为 train 或 predict")
+         cleaned, report = clean_dataframe(frame)
+         if kind == "train":
++            # 标签必须同时含有 0 与 1，否则无法训练二分类模型
+             if LABEL_COLUMN not in cleaned.columns:
+                 raise ValueError(f"训练数据必须包含标签字段：{LABEL_COLUMN}")
+             labels = pd.to_numeric(cleaned[LABEL_COLUMN], errors="coerce")
+@@ -145,6 +202,7 @@ class DataService:
+         return cleaned, report
+ 
+     def _staged_path(self, saved_name: str) -> Path:
++        """定位暂存文件；拒绝包含目录成分的文件名，防止越界读写。"""
+         if Path(saved_name).name != saved_name:
+             raise ValueError("暂存文件名无效")
+         path = self.upload_dir / saved_name
+@@ -153,6 +211,7 @@ class DataService:
+         return path
+ 
+     def _read_pointer(self) -> dict:
++        """读取版本指针；文件缺失或损坏时返回空字典。"""
+         if not self.version_pointer.is_file():
+             return {}
+         try:
+@@ -162,15 +221,19 @@ class DataService:
+ 
+     @staticmethod
+     def _pointer_key(kind: str) -> str:
++        """训练数据与预测数据分别对应指针里的不同键，互不覆盖。"""
+         return "version" if kind == "train" else "predict_version"
+ 
+     def active_version(self) -> str | None:
++        """当前生效的训练数据版本号。"""
+         return self._read_pointer().get("version")
+ 
+     def active_predict_version(self) -> str | None:
++        """当前生效的预测数据版本号。"""
+         return self._read_pointer().get("predict_version")
+ 
+     def _set_active_version(self, version: str, kind: str) -> None:
++        """更新指针中的对应键，并以“临时文件 + replace”方式原子写入。"""
+         pointer = self._read_pointer()
+         pointer[self._pointer_key(kind)] = version
+         self.versions_dir.mkdir(parents=True, exist_ok=True)
+@@ -180,18 +243,26 @@ class DataService:
+ 
+     @staticmethod
+     def _copy_atomic(source: Path, target: Path) -> None:
++        """先复制到同目录临时文件再替换目标，避免读取方看到写了一半的 CSV。"""
+         temporary = target.with_name(target.name + ".tmp")
+         shutil.copyfile(source, temporary)
+         temporary.replace(target)
+ 
+     @staticmethod
+     def _file_hash(path: Path) -> str:
++        """计算文件 SHA-256，写入版本元数据用于溯源与完整性核对。"""
+         return hashlib.sha256(path.read_bytes()).hexdigest()
+ 
+     def confirm_upload(self, saved_name: str, kind: str) -> dict:
++        """确认替换数据：二次校验 → 生成版本快照 → 原子覆盖生效文件 → 更新指针 → 删除暂存。
++
++        返回版本元数据（版本号、来源文件、行数、文件哈希等），active 标记为 True。
++        注意：确认后当前模型不会自动重训，需在“数据与模型”页手动训练候选模型。
++        """
+         staged = self._staged_path(saved_name)
+         frame = self.parse_content(saved_name, staged.read_bytes())
+         cleaned, _ = self.validate_upload(kind, frame)
++        # 版本号 d+UTC 微秒时间戳，既唯一又可按名称排序
+         version = datetime.now(timezone.utc).strftime("d%Y%m%d%H%M%S%f")
+         version_dir = self.versions_dir / version
+         version_dir.mkdir(parents=True, exist_ok=False)
+@@ -216,6 +287,7 @@ class DataService:
+         return {**metadata, "active": True}
+ 
+     def versions(self) -> list[dict]:
++        """列出全部数据版本，标注 kind、active 与 restorable（快照是否还在）。"""
+         pointer = self._read_pointer()
+         items = []
+         for path in self.versions_dir.glob("d*/metadata.json"):
+@@ -230,6 +302,10 @@ class DataService:
+         return items
+ 
+     def activate_version(self, version: str) -> dict:
++        """恢复历史数据版本：把该版本快照复制回生效文件并更新指针。
++
++        仅替换该版本对应的 train.csv 或 test.csv，不影响另一类数据与当前模型。
++        """
+         if Path(version).name != version:
+             raise ValueError("数据版本无效")
+         version_dir = self.versions_dir / version
+@@ -248,10 +324,17 @@ class DataService:
+ 
+ 
+ class TrainingAlreadyRunningError(RuntimeError):
+-    pass
++    """已有训练任务在执行时抛出（路由映射为 409）。"""
+ 
+ 
+ class TrainingJobService:
++    """模型训练后台任务服务。
++
++    使用单线程池串行执行训练，天然避免两个训练同时读写 artifacts/；
++    _active_job_id 记录在跑的任务，用于拒绝重复提交；
++    任务结果只写入磁盘新版本目录，不会自动切换上线模型。
++    """
++
+     def __init__(self, data_service: DataService, output_dir: Path, trainer=None):
+         self.data_service = data_service
+         self.output_dir = output_dir
+@@ -262,6 +345,11 @@ class TrainingJobService:
+         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="model-training")
+ 
+     def submit(self, quick: bool = False, trainer=None) -> dict:
++        """提交训练任务并立即返回初始状态（status=queued）。
++
++        参数 quick：True 时用少量树与浅层参数快速跑通流程；
++        参数 trainer：可注入训练函数，单元测试用它替换真实训练。
++        """
+         with self._lock:
+             if self._active_job_id is not None:
+                 raise TrainingAlreadyRunningError("已有模型训练任务正在执行，请等待完成后再试")
+@@ -278,6 +366,7 @@ class TrainingJobService:
+             return dict(self._jobs[job_id])
+ 
+     def _run(self, job_id: str, quick: bool, trainer) -> None:
++        """线程池中实际执行：running →（succeeded | failed），结束后释放占位。"""
+         with self._lock:
+             self._jobs[job_id]["status"] = "running"
+             self._jobs[job_id]["started_at"] = datetime.now(timezone.utc).isoformat()
+@@ -298,6 +387,7 @@ class TrainingJobService:
+                 self._active_job_id = None
+ 
+     def status(self, job_id: str) -> dict:
++        """查询训练任务状态；任务 ID 不存在时抛 LookupError（路由转 404）。"""
+         with self._lock:
+             if job_id not in self._jobs:
+                 raise LookupError("训练任务不存在")
+@@ -305,21 +395,38 @@ class TrainingJobService:
+ 
+ 
+ class PredictionService:
++    """预测与解释查询服务。
++
++    职责边界：
++    - 写：单客户预测与批量预测均落库，供总览、名单、导出复用；
++    - 读：风险总览、重点客户分页、单客户 SHAP、蜂群/依赖图、解释性评估汇总。
++    所有“当前预测范围”默认取最近批次（batch_id 为空时回退到单客户记录）。
++    """
++
+     def __init__(self, db, store: ArtifactStore):
+         self.db = db
+         self.store = store
+ 
+     @staticmethod
+     def _region(record: dict) -> str | None:
++        """从原始记录取“地理区域”作为筛选维度，缺失时存 None。"""
+         value = record.get("地理区域")
+         return None if pd.isna(value) else str(value)
+ 
+     @staticmethod
+     def _monthly_fee(record: dict) -> float | None:
++        """从原始记录取“平均月费用”，用于费用筛选与散点图。"""
+         value = record.get("平均月费用")
+         return None if pd.isna(value) else float(value)
+ 
+     def single(self, record: dict) -> dict:
++        """单客户实时预测。
++
++        输入：record 为原始字段字典（至少含训练时使用的原始特征）。
++        输出：customer_id、model_version、predicted_at、probability、risk_level、
++              top_features（Top12 SHAP，按 |SHAP| 降序）、base_value、output_value、advice。
++        副作用：把本次结果写入 predictions 表（batch_id 为空）。
++        """
+         if not record:
+             raise ValueError("客户特征不能为空")
+         bundle = self.store.load_active()
+@@ -350,8 +457,15 @@ class PredictionService:
+         }
+ 
+     def batch(self, frame: pd.DataFrame, filename: str, progress=None) -> dict:
++        """批量预测：清洗 → 校验字段 → 校准概率 → 分块计算 SHAP → 落库并返回批次统计。
++
++        参数 progress：可选回调 progress(已处理行数, 总行数)，供后台任务上报进度。
++        SHAP 按 2000 行分块计算，控制单次内存占用；每行只保留 |SHAP| 最大的 12 个特征，
++        与单客户预测的展示口径保持一致。
++        """
+         bundle = self.store.load_active()
+         cleaned, report = clean_dataframe(frame)
++        # 字段以训练时的原始特征为准，缺列直接拒绝，避免静默产生错误预测
+         missing = [column for column in bundle["raw_feature_columns"] if column not in cleaned.columns]
+         if missing:
+             raise ValueError("文件缺少必需特征：" + "、".join(missing[:6]))
+@@ -391,6 +505,7 @@ class PredictionService:
+         rows = []
+         source_records = records(cleaned)
+         for index, (probability, level, record) in enumerate(zip(probabilities, levels, source_records)):
++            # 按 |SHAP| 降序取前 12 个特征：正负方向都保留，兼顾“推高/降低”两类因素
+             order = np.argsort(-np.abs(values[index]))[:12]
+             top_features = [
+                 {
+@@ -433,9 +548,15 @@ class PredictionService:
+ 
+     @staticmethod
+     def _latest_batch_id(db) -> str | None:
++        """取最近创建的批次 ID；时间相同再按 ID 倒序，保证结果稳定。"""
+         return db.query(PredictionBatch.id).order_by(PredictionBatch.created_at.desc(), PredictionBatch.id.desc()).limit(1).scalar()
+ 
+     def _prediction_scope(self, batch_id: str | None = None):
++        """确定查询范围，返回 (查询对象, 生效的批次 ID)。
++
++        指定 batch_id 时查该批次；未指定时自动取最新批次；
++        系统里没有任何批次时回退到 batch_id 为空的单客户预测记录。
++        """
+         selected = batch_id if batch_id is not None else self._latest_batch_id(self.db)
+         query = self.db.query(Prediction)
+         if selected:
+@@ -444,6 +565,12 @@ class PredictionService:
+ 
+     @staticmethod
+     def _risk_aggregates(base):
++        """在当前范围内统计风险等级分布与各区域高风险率。
++
++        返回 (distribution, regions)：
++        - distribution：{"低风险": n, "中风险": n, "高风险": n}，缺失等级补 0；
++        - regions：[{region, total, high, high_rate}]，按客户数降序。
++        """
+         distribution_rows = base.with_entities(Prediction.risk_level, func.count(Prediction.id)).group_by(Prediction.risk_level).all()
+         distribution = {level: 0 for level in ["低风险", "中风险", "高风险"]}
+         distribution.update({level: int(count) for level, count in distribution_rows})
+@@ -460,6 +587,12 @@ class PredictionService:
+         return distribution, regions
+ 
+     def risk(self, batch_id=None, risk_level_filter=None, region=None, min_fee=None, customer_id=None, page=1, page_size=20):
++        """重点客户分页查询。
++
++        参数：批次（默认最新）、风险等级、区域、最低平均月费、客户 ID 模糊匹配、
++        页码与每页条数。结果按流失概率降序，便于确定挽留优先级；
++        同时返回当前范围的风险等级分布与区域汇总，供页面顶部指标卡使用。
++        """
+         base, selected_batch = self._prediction_scope(batch_id)
+         distribution, regions = self._risk_aggregates(base)
+ 
+@@ -489,6 +622,7 @@ class PredictionService:
+ 
+     @staticmethod
+     def _list_item(item: Prediction) -> dict:
++        """把落库记录精简成列表行：只带前 3 个归因特征，减小响应体。"""
+         snapshot = json.loads(item.shap_json)
+         top_features = snapshot["top_features"] if isinstance(snapshot, dict) else snapshot
+         return {
+@@ -503,6 +637,12 @@ class PredictionService:
+         }
+ 
+     def explanation(self, customer_id: str) -> dict:
++        """查询单客户最近一次的 SHAP 归因。
++
++        兼容两种历史存储格式：批量预测存的是 Top 特征列表，
++        单客户预测存的是含 base_value / output_value 的完整字典。
++        客户没有任何预测记录时抛 LookupError（路由转 404）。
++        """
+         item = self.db.query(Prediction).filter(Prediction.customer_id == str(customer_id)).order_by(Prediction.created_at.desc()).first()
+         if item is None:
+             raise LookupError("未找到该客户的预测记录，请先完成预测")
+@@ -522,6 +662,7 @@ class PredictionService:
+ 
+     @staticmethod
+     def _dashboard_item(item) -> dict:
++        """总览页高风险客户行：只保留首要归因特征，控制 500 行列表的体积。"""
+         snapshot = json.loads(item.shap_json)
+         top_features = snapshot["top_features"] if isinstance(snapshot, dict) else snapshot
+         return {
+@@ -534,6 +675,14 @@ class PredictionService:
+         }
+ 
+     def dashboard(self, data_service: DataService, batch_id: str | None = None) -> dict:
++        """风险总览数据聚合。
++
++        输出四个板块：
++        - kpis：训练客户数、训练集实际流失率、预测客户数、高风险数与占比、当前模型 AUC；
++        - probability_distribution：0–1 按 0.1 分十档的概率直方图；
++        - risk_distribution / regions：风险等级分布、区域高风险率（前 10）；
++        - high_risk_customers、fee_risk_points：高风险名单（全量）与费用-概率散点（最多 500 点）。
++        """
+         base, batch_id = self._prediction_scope(batch_id)
+         probabilities = [float(value[0]) for value in base.with_entities(Prediction.probability).all()]
+         histogram = np.histogram(probabilities, bins=np.linspace(0, 1, 11)) if probabilities else (np.zeros(10, dtype=int), np.linspace(0, 1, 11))
+@@ -570,6 +719,11 @@ class PredictionService:
+         }
+ 
+     def feature_dependency(self, feature: str | None = None) -> dict:
++        """单特征依赖数据：横轴为特征原始取值，纵轴为该特征的 SHAP 贡献。
++
++        样本来自训练时保存的蜂群图长表；未指定 feature 时默认取全局重要性第一名。
++        特征顺序优先沿用全局重要性排序，其余特征按名称补齐，供前端下拉框使用。
++        """
+         explanations = self.store.explanations()
+         swarm = explanations.get("swarm", [])
+         available = {item.get("feature") for item in swarm if item.get("feature")}
+@@ -594,6 +748,10 @@ class PredictionService:
+ 
+     @staticmethod
+     def _logistic_top_features(bundle: dict, limit: int = 10) -> list[str]:
++        """取逻辑回归基线中 |系数| 最大的特征名，用于计算与 XGBoost 的“模型一致率”。
++
++        逻辑回归管道含标准化层，系数可直接横向比较大小。
++        """
+         model = bundle.get("baseline_model")
+         if model is None:
+             return []
+@@ -606,6 +764,15 @@ class PredictionService:
+         return [columns[index] for index in order if index < len(columns)]
+ 
+     def explainability(self) -> dict:
++        """解释性评估：归因集中度、模型一致率与分风险等级的 Top 归因。
++
++        算法步骤：
++        1. 取全局平均 |SHAP| 前 10 名，计算其占全部重要性的比例（集中度）；
++        2. 取逻辑回归 |系数| 前 N 名，与 XGBoost 前 N 名求交集得到一致率；
++        3. 把蜂群图长表还原成“样本 × 特征”矩阵，用当前模型重新预测风险等级，
++           按等级对 |SHAP| 求均值后取前 8 名，刻画不同风险层的关键因素差异。
++        第 3 步要求长表行数能被特征数整除且特征顺序完全一致，否则跳过分组统计。
++        """
+         bundle = self.store.load_active()
+         explanations = self.store.explanations()
+         global_items = explanations.get("global", [])
+@@ -670,11 +837,13 @@ class PredictionService:
+ 
+     @staticmethod
+     def _actual_churn_rate(train: pd.DataFrame) -> float:
++        """训练集实际流失率（标签均值），作为预测结果合理性的参照。"""
+         if LABEL_COLUMN not in train or not len(train):
+             return 0.0
+         return float(pd.to_numeric(train[LABEL_COLUMN], errors="coerce").mean())
+ 
+     def batches(self) -> list[dict]:
++        """最近 50 个批量预测批次，按创建时间倒序。"""
+         items = self.db.query(PredictionBatch).order_by(PredictionBatch.created_at.desc()).limit(50).all()
+         return [
+             {
+@@ -691,6 +860,7 @@ class PredictionService:
+         ]
+ 
+     def delete_batch(self, batch_id: str) -> dict:
++        """删除批次及其全部逐条预测记录（先删子表再删主表）。"""
+         batch = self.db.query(PredictionBatch).filter(PredictionBatch.id == batch_id).first()
+         if batch is None:
+             raise LookupError("批次不存在")
+@@ -700,6 +870,11 @@ class PredictionService:
+         return {"batch_id": batch_id, "deleted": True}
+ 
+     def export(self, batch_id: str) -> str:
++        """导出批次预测结果为 CSV 文本。
++
++        按流失概率降序排列；开头补 UTF-8 BOM（\\ufeff）以便 Excel 正确识别中文；
++        挽留建议按概率与归因重新生成，保证导出内容与页面展示一致。
++        """
+         items = self.db.query(Prediction).filter(Prediction.batch_id == batch_id).order_by(Prediction.probability.desc()).all()
+         if not items:
+             raise LookupError("批次不存在或没有预测结果")
+@@ -722,10 +897,17 @@ class PredictionService:
+ 
+ 
+ class BatchPredictionRunningError(RuntimeError):
+-    pass
++    """已有批量预测任务在执行时抛出（路由映射为 409）。"""
+ 
+ 
+ class BatchPredictionJobService:
++    """批量预测后台任务服务。
++
++    与训练任务相同的“单线程池 + 任务表”模式，区别在于：
++    - 在独立数据库会话中执行，任务失败会 rollback，不影响请求会话；
++    - 通过 progress 回调持续更新 processed / progress，前端轮询展示进度条。
++    """
++
+     def __init__(self, session_factory, store: ArtifactStore):
+         self.session_factory = session_factory
+         self.store = store
+@@ -735,6 +917,7 @@ class BatchPredictionJobService:
+         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="batch-prediction")
+ 
+     def submit(self, frame: pd.DataFrame, filename: str) -> dict:
++        """提交批量预测：校验是否已有任务在跑，创建任务记录并丢进线程池。"""
+         with self._lock:
+             if self._active_job_id is not None:
+                 raise BatchPredictionRunningError("已有批量预测任务正在执行，请等待完成后再试")
+@@ -756,6 +939,7 @@ class BatchPredictionJobService:
+             return dict(self._jobs[job_id])
+ 
+     def _report(self, job_id: str, processed: int, total: int) -> None:
++        """进度回调：只在内存中更新计数，不加锁做耗时操作，避免拖慢预测。"""
+         with self._lock:
+             job = self._jobs.get(job_id)
+             if job is None:
+@@ -764,6 +948,7 @@ class BatchPredictionJobService:
+             job["progress"] = float(processed / total) if total else 1.0
+ 
+     def _run(self, job_id: str, frame: pd.DataFrame, filename: str) -> None:
++        """线程池中执行批量预测，使用独立会话，失败回滚并记录错误信息。"""
+         with self._lock:
+             self._jobs[job_id]["status"] = "running"
+             self._jobs[job_id]["started_at"] = datetime.now(timezone.utc).isoformat()
+@@ -801,10 +986,16 @@ class BatchPredictionJobService:
+ 
+ 
+ class SensitivityRunningError(RuntimeError):
+-    pass
++    """已有敏感性实验在执行时抛出（路由映射为 409）。"""
+ 
+ 
+ class SensitivityJobService:
++    """最大树深敏感性实验后台任务。
++
++    实验完成后结果写入 artifacts/sensitivity.json，latest() 直接读取该文件，
++    因此刷新页面仍能看到上一次实验结果。
++    """
++
+     def __init__(self, data_service: DataService, store: ArtifactStore, evaluator=None):
+         self.data_service = data_service
+         self.store = store
+@@ -816,9 +1007,11 @@ class SensitivityJobService:
+ 
+     @property
+     def result_path(self) -> Path:
++        """实验结果文件路径（与模型版本目录同级，不区分版本）。"""
+         return self.store.root / "sensitivity.json"
+ 
+     def submit(self, quick: bool = False) -> dict:
++        """提交实验任务；total 为待遍历的树深数量，用于前端进度条百分比。"""
+         with self._lock:
+             if self._active_job_id is not None:
+                 raise SensitivityRunningError("已有参数敏感性实验正在执行，请等待完成后再试")
+@@ -888,6 +1081,7 @@ class SensitivityJobService:
+             return dict(self._jobs[job_id])
+ 
+     def latest(self) -> dict | None:
++        """读取最近一次实验结果；文件不存在或损坏返回 None，不影响页面加载。"""
+         if not self.result_path.is_file():
+             return None
+         try:
+@@ -897,10 +1091,16 @@ class SensitivityJobService:
+ 
+ 
+ class FeatureSelectionRunningError(RuntimeError):
+-    pass
++    """已有特征筛选实验在执行时抛出（路由映射为 409）。"""
+ 
+ 
+ class FeatureSelectionJobService:
++    """Lasso 特征筛选实验后台任务。
++
++    实验流程：先跑全特征基线，再依次跑不同正则强度 C 的 Lasso 子集，
++    结果写入 artifacts/feature_selection.json，供页面比较是否“掉点”。
++    """
++
+     def __init__(self, data_service: DataService, store: ArtifactStore, evaluator=None):
+         self.data_service = data_service
+         self.store = store
+@@ -912,9 +1112,11 @@ class FeatureSelectionJobService:
+ 
+     @property
+     def result_path(self) -> Path:
++        """实验结果文件路径（与模型版本目录同级，不区分版本）。"""
+         return self.store.root / "feature_selection.json"
+ 
+     def submit(self, quick: bool = False) -> dict:
++        """提交实验任务；total = Lasso 取值个数 + 1（含全特征基线）。"""
+         with self._lock:
+             if self._active_job_id is not None:
+                 raise FeatureSelectionRunningError("已有特征筛选实验正在执行，请等待完成后再试")
+@@ -993,6 +1195,7 @@ class FeatureSelectionJobService:
+ 
+ 
+ def select_latest_batch():
++    """构造“取最新批次 ID”的 select 语句，供需要直接使用 SQLAlchemy 语句的调用方复用。"""
+     from sqlalchemy import select
+ 
+     return select(PredictionBatch.id).order_by(PredictionBatch.created_at.desc(), PredictionBatch.id.desc()).limit(1)
+diff --git a/frontend/src/api/helpers.js b/frontend/src/api/helpers.js
+index f089c34..93678fa 100644
+--- a/frontend/src/api/helpers.js
++++ b/frontend/src/api/helpers.js
+@@ -1,3 +1,10 @@
++// 接口响应与错误的通用处理工具。
++
++/**
++ * 校验后端统一响应信封并取出 data。
++ * 后端约定成功响应为 {code: 200, message: 'success', data}；
++ * code 不为 200 时直接抛错，让调用方的 catch 分支统一处理。
++ */
+ export function unwrapEnvelope(payload) {
+   if (!payload || payload.code !== 200) {
+     throw new Error(payload?.message || '服务响应异常')
+@@ -5,10 +12,16 @@ export function unwrapEnvelope(payload) {
+   return payload.data
+ }
+ 
++/** 判断是否为登录态失效（401）。 */
+ export function isUnauthorized(error) {
+   return error?.response?.status === 401
+ }
+ 
++/**
++ * 把接口错误转换成可展示的中文提示。
++ * 兼容三种形态：detail 为字符串（业务错误）、为数组（参数校验错误）、
++ * 以及无响应体的网络错误。
++ */
+ export function getErrorMessage(error) {
+   const detail = error?.response?.data?.detail
+   if (typeof detail === 'string') return detail
+diff --git a/frontend/src/api/http.js b/frontend/src/api/http.js
+index b8bddf0..a90e99b 100644
+--- a/frontend/src/api/http.js
++++ b/frontend/src/api/http.js
+@@ -1,11 +1,15 @@
++// 全局 axios 实例：统一注入登录令牌、拆分响应信封、处理登录态失效。
++// 所有业务模块都通过本实例发请求，避免各处重复写鉴权与错误处理。
+ import axios from 'axios'
+ import { unwrapEnvelope } from './helpers'
+ 
+ const http = axios.create({
+   baseURL: '/',
++  // 训练、批量预测等接口耗时较长，默认给 120 秒；批量预测单独放宽到 300 秒
+   timeout: 120000,
+ })
+ 
++// 请求拦截：从 localStorage 读取 JWT，按 Bearer 方案放入 Authorization 头
+ http.interceptors.request.use((config) => {
+   const token = localStorage.getItem('churn_token')
+   if (token) config.headers.Authorization = `Bearer ${token}`
+@@ -14,10 +18,13 @@ http.interceptors.request.use((config) => {
+ 
+ http.interceptors.response.use(
+   (response) => {
++    // 文件下载（CSV / Markdown）返回 blob，保持原始响应以便前端自行保存
+     if (response.config.responseType === 'blob') return response
++    // 普通 JSON 响应统一拆掉 {code, message, data} 信封，调用方直接拿到 data
+     return unwrapEnvelope(response.data)
+   },
+   (error) => {
++    // 401 表示令牌失效：清理本地会话并广播事件，由 AppShell 统一跳转登录页
+     if (error?.response?.status === 401) {
+       localStorage.removeItem('churn_token')
+       localStorage.removeItem('churn_user')
+diff --git a/frontend/src/api/index.js b/frontend/src/api/index.js
+index 18a7641..b0d2afd 100644
+--- a/frontend/src/api/index.js
++++ b/frontend/src/api/index.js
+@@ -1,65 +1,106 @@
++// 接口封装层：按后端路由分组（认证/分析/预测/数据/系统/模型）。
++// 信封已由 http.js 拦截器拆解，这里的每个方法都直接返回业务数据；
++// 带文件上传的接口使用 FormData，下载类接口设置 responseType: 'blob'。
+ import http from './http'
+ 
+ export const authApi = {
++  /** 登录，返回 {access_token, username, role} */
+   login: (payload) => http.post('/api/auth/login', payload),
++  /** 注册普通运营账户（viewer），返回结构同登录 */
+   register: (payload) => http.post('/api/auth/register', payload),
++  /** 修改当前用户密码，参数 {current_password, new_password} */
+   changePassword: (payload) => http.post('/api/auth/password', payload),
++  /** 健康检查：数据库连通性与模型是否就绪 */
+   health: () => http.get('/api/health'),
+ }
+ 
+ export const analysisApi = {
++  /** 风险总览；不传 batchId 时后端默认取最新批次 */
+   dashboard: (batchId) => http.get('/api/analysis/dashboard', { params: batchId ? { batch_id: batchId } : {} }),
++  /** 重点客户分页查询，params 支持 risk_level/region/min_fee/customer_id/page/page_size */
+   risk: (params) => http.get('/api/analysis/risk', { params }),
++  /** 全局特征重要性 + Top12 特征的蜂群图样本 */
+   features: () => http.get('/api/analysis/features'),
++  /** 单客户 SHAP 归因（取该客户最近一次预测记录） */
+   shap: (customerId) => http.get('/api/analysis/shap', { params: { customer_id: customerId } }),
++  /** 单特征依赖数据；不传 feature 时后端默认返回重要性第一名的特征 */
+   dependency: (feature) => http.get('/api/analysis/dependency', { params: feature ? { feature } : {} }),
+ }
+ 
+ export const predictApi = {
++  /** 取预测数据首行作为演示客户 */
+   sample: () => http.get('/api/data/sample'),
++  /** 单客户实时预测，record 为原始字段字典 */
+   single: (record) => http.post('/api/predict/churn', { record }),
++  /** 批量预测：提交文件后返回 job，需轮询 batchStatus 拿进度 */
+   batch: (file) => {
+     const data = new FormData()
+     data.append('file', file)
+     return http.post('/api/predict/batch', data, { timeout: 300000 })
+   },
++  /** 轮询批量预测任务状态 */
+   batchStatus: (jobId) => http.get(`/api/predict/batch/${encodeURIComponent(jobId)}`),
++  /** 最近 50 个批次 */
+   batches: () => http.get('/api/predict/batches'),
++  /** 导出批次 CSV（blob，前端再触发浏览器下载） */
+   exportBatch: (batchId) => http.get(`/api/predict/batches/${encodeURIComponent(batchId)}/export`, { responseType: 'blob' }),
++  /** 删除批次及其全部预测记录 */
+   deleteBatch: (batchId) => http.delete(`/api/predict/batches/${encodeURIComponent(batchId)}`),
+ }
+ 
+ export const dataApi = {
++  /** 数据概览：规模、缺失、重复、标签分布与质量报告 */
+   overview: () => http.get('/api/data/overview'),
++  /** 探索性分析：相关性 Top 特征、分箱流失率与相关矩阵 */
+   eda: () => http.get('/api/data/eda'),
++  /** 上传并校验数据（第一阶段），kind 为 train 或 predict */
+   upload: (kind, file) => {
+     const data = new FormData()
+     data.append('file', file)
+     return http.post(`/api/data/upload?kind=${kind}`, data)
+   },
++  /** 确认替换数据（第二阶段，管理员），生成数据版本快照 */
+   confirm: (savedName, kind) => http.post('/api/data/confirm', { saved_name: savedName, kind }),
++  /** 训练/预测数据的历史版本列表 */
+   versions: () => http.get('/api/data/versions'),
++  /** 恢复指定数据版本 */
+   activate: (version) => http.post('/api/data/versions/activate', { version }),
+ }
+ 
+ export const systemApi = {
++  /** 运行环境、模型与数据版本、依赖版本、功能模块 */
+   info: () => http.get('/api/system/info'),
+ }
+ 
+ export const modelApi = {
++  /** 当前上线模型的完整元数据与指标 */
+   evaluate: () => http.get('/api/model/evaluate'),
++  /** 阈值-指标权衡曲线（后端按模型/数据版本缓存） */
+   thresholdCurve: () => http.get('/api/model/threshold-curve'),
++  /** 解释性评估：集中度、模型一致率、分风险等级 Top 归因 */
+   explainability: () => http.get('/api/model/explainability'),
++  /** 最近一次最大树深敏感性实验结果 */
+   sensitivity: () => http.get('/api/model/sensitivity'),
++  /** 启动敏感性实验，返回 job */
+   runSensitivity: () => http.post('/api/model/sensitivity', { quick: false }),
++  /** 轮询敏感性实验进度 */
+   sensitivityStatus: (jobId) => http.get(`/api/model/sensitivity/${encodeURIComponent(jobId)}`),
++  /** 最近一次 Lasso 特征筛选实验结果 */
+   featureSelection: () => http.get('/api/model/feature-selection'),
++  /** 启动特征筛选实验，返回 job */
+   runFeatureSelection: () => http.post('/api/model/feature-selection', { quick: false }),
++  /** 轮询特征筛选实验进度 */
+   featureSelectionStatus: (jobId) => http.get(`/api/model/feature-selection/${encodeURIComponent(jobId)}`),
++  /** 导出 Markdown 评估摘要（blob） */
+   exportEvaluationReport: () => http.get('/api/model/evaluation-report', { responseType: 'blob' }),
++  /** 训练候选模型（产物不会自动上线），返回 job */
+   train: () => http.post('/api/model/train', { quick: false }),
++  /** 轮询训练任务状态 */
+   trainingStatus: (jobId) => http.get(`/api/model/train/${encodeURIComponent(jobId)}`),
++  /** 模型版本列表 */
+   versions: () => http.get('/api/model/versions'),
++  /** 切换上线模型 */
+   activate: (version) => http.post('/api/model/activate', { version }),
++  /** 删除非上线模型版本 */
+   remove: (version) => http.delete(`/api/model/versions/${encodeURIComponent(version)}`),
+ }
+diff --git a/frontend/src/components/EChart.vue b/frontend/src/components/EChart.vue
+index 65798eb..1ea88a4 100644
+--- a/frontend/src/components/EChart.vue
++++ b/frontend/src/components/EChart.vue
+@@ -1,4 +1,6 @@
+ <script setup>
++// 通用 ECharts 容器：封装实例创建/销毁、尺寸自适应、配置更新与加载/空/错误状态。
++// 页面只需传入 option，无需关心 echarts.init 与 resize 细节。
+ import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+ import * as echarts from 'echarts'
+ import { CHART_THEME, registerChurnTheme } from '../utils/chartTheme'
+@@ -6,11 +8,14 @@ import { CHART_THEME, registerChurnTheme } from '../utils/chartTheme'
+ registerChurnTheme(echarts)
+ 
+ const props = defineProps({
++  // 完整的 ECharts option；深度监听变化后整体替换
+   option: { type: Object, required: true },
++  // 容器高度（CSS 值），默认 320px
+   height: { type: String, default: '320px' },
+   loading: Boolean,
+   error: { type: String, default: '' },
+   empty: Boolean,
++  // 无障碍读屏用的图表描述
+   ariaLabel: { type: String, default: '数据图表' },
+ })
+ 
+@@ -18,8 +23,10 @@ const container = ref(null)
+ let chart
+ let observer
+ let frame
++// 尊重系统“减少动态效果”设置，开启时关闭入场动画
+ const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+ 
++// 渲染：错误或空数据时清空画布；否则整体替换 option（notMerge=true，避免残留旧系列）
+ function render() {
+   if (!chart) return
+   if (props.error || props.empty) {
+@@ -29,6 +36,7 @@ function render() {
+   chart.setOption({ ...props.option, animation: !reducedMotion, animationDuration: 260, animationEasing: 'cubicOut' }, true)
+ }
+ 
++// 尺寸变化时用 requestAnimationFrame 合并多次 resize，避免频繁重绘
+ function resize() {
+   cancelAnimationFrame(frame)
+   frame = requestAnimationFrame(() => chart?.resize())
+@@ -37,6 +45,7 @@ function resize() {
+ onMounted(async () => {
+   await nextTick()
+   chart = echarts.init(container.value, CHART_THEME, { renderer: 'canvas' })
++  // 监听容器尺寸（侧边栏折叠、响应式布局变化）自动调整画布
+   observer = new ResizeObserver(resize)
+   observer.observe(container.value)
+   render()
+@@ -45,6 +54,7 @@ onMounted(async () => {
+ watch(() => props.option, render, { deep: true })
+ watch(() => [props.error, props.empty], render)
+ 
++// 卸载时清理动画帧、尺寸监听与图表实例，防止内存泄漏
+ onBeforeUnmount(() => {
+   cancelAnimationFrame(frame)
+   observer?.disconnect()
+diff --git a/frontend/src/components/PageHeader.vue b/frontend/src/components/PageHeader.vue
+index 34613c6..45caeb5 100644
+--- a/frontend/src/components/PageHeader.vue
++++ b/frontend/src/components/PageHeader.vue
+@@ -1,4 +1,5 @@
+ <script setup>
++// 页面标题栏：统一各业务页的大标题、说明文字与右侧操作区（slot: actions）。
+ defineProps({ title: String, description: String })
+ </script>
+ 
+diff --git a/frontend/src/components/RiskTag.vue b/frontend/src/components/RiskTag.vue
+index 1b3cb5c..99a4c32 100644
+--- a/frontend/src/components/RiskTag.vue
++++ b/frontend/src/components/RiskTag.vue
+@@ -1,9 +1,12 @@
+ <script setup>
++// 风险等级标签：把“低风险/中风险/高风险”映射为固定的标签配色。
++// 分级文案由后端返回，前端只负责展示，不重复做阈值判断。
+ import { computed } from 'vue'
+ import { riskTagType } from '../utils/format'
+ 
+ const props = defineProps({ level: { type: String, default: '未知' } })
+ 
++// tone 用于附加 CSS 类（tone-low / tone-medium / tone-high），实现自定义底色与文字色
+ const tone = computed(() => ({ 低风险: 'low', 中风险: 'medium', 高风险: 'high' }[props.level] || 'unknown'))
+ </script>
+ 
+diff --git a/frontend/src/components/ShapDrawer.vue b/frontend/src/components/ShapDrawer.vue
+index 1e72923..522dcb7 100644
+--- a/frontend/src/components/ShapDrawer.vue
++++ b/frontend/src/components/ShapDrawer.vue
+@@ -1,4 +1,6 @@
+ <script setup>
++// 单客户 SHAP 归因抽屉：传入 customerId 后请求 /api/analysis/shap，
++// 展示流失概率、风险标签、Top 特征瀑布图、贡献明细与挽留建议。
+ import { computed, ref, watch } from 'vue'
+ import { ElMessage } from 'element-plus'
+ import { analysisApi } from '../api'
+@@ -9,11 +11,13 @@ import ShapWaterfall from './ShapWaterfall.vue'
+ 
+ const props = defineProps({ modelValue: Boolean, customerId: { type: [String, Number], default: '' } })
+ const emit = defineEmits(['update:modelValue'])
++// 用 computed 把 v-model 转成显隐状态，保持与 Element Plus 抽屉双向绑定
+ const visible = computed({ get: () => props.modelValue, set: (value) => emit('update:modelValue', value) })
+ const loading = ref(false)
+ const result = ref(null)
+ const error = ref('')
+ 
++// 加载归因：抽屉未打开或没有客户 ID 时不发请求
+ async function load() {
+   if (!visible.value || !props.customerId) return
+   loading.value = true
+@@ -29,6 +33,7 @@ async function load() {
+   }
+ }
+ 
++// 客户 ID 或显隐状态变化即重新拉取（immediate 保证首次打开也能加载）
+ watch(() => [props.customerId, props.modelValue], load, { immediate: true })
+ </script>
+ 
+diff --git a/frontend/src/components/ShapWaterfall.vue b/frontend/src/components/ShapWaterfall.vue
+index dbf0129..5b56ab3 100644
+--- a/frontend/src/components/ShapWaterfall.vue
++++ b/frontend/src/components/ShapWaterfall.vue
+@@ -1,20 +1,27 @@
+ <script setup>
++// 单客户 SHAP 瀑布图：从基线值出发，按 |SHAP| 降序逐项累加各特征贡献，
++// 直观展示“从哪里出发、被哪些因素推到当前预测值”。
++// 数据来自后端 top_features（最多 12 个），SHAP 单位为对数几率（log-odds）。
+ import { computed } from 'vue'
+ import EChart from './EChart.vue'
+ import { featureValue } from '../utils/format'
+ 
+ const props = defineProps({
++  // [{feature, feature_value, shap_value}]，按 |SHAP| 降序
+   features: { type: Array, default: () => [] },
++  // 模型基线期望值（对数几率）；缺失时按 0 起算
+   baseValue: { type: Number, default: null },
+   height: { type: String, default: '330px' },
+   loading: Boolean,
+   error: { type: String, default: '' },
+ })
+ 
++// 条目较多时加高画布，避免柱体过密
+ const chartHeight = computed(() => ((props.features?.length || 0) > 8 ? '520px' : props.height))
+ 
+ const option = computed(() => {
+   const items = props.features || []
++  // 累计计算每根柱子的起点 before 与终点 after，形成阶梯式瀑布
+   let running = Number(props.baseValue ?? 0)
+   const rows = items.map((item) => {
+     const before = running
+@@ -24,6 +31,7 @@ const option = computed(() => {
+   const values = rows.flatMap((row) => [row.before, row.after])
+   const minValue = Math.min(0, ...values)
+   const maxValue = Math.max(0, ...values)
++  // span 同时兜底 0.1，避免全部贡献接近 0 时坐标轴范围退化为 0 导致无法绘制
+   const span = Math.max(maxValue - minValue, Math.abs(maxValue), Math.abs(minValue), 0.1)
+   const labelX = maxValue + span * 0.1
+   const colors = { positive: '#d94b4b', negative: '#367bc5' }
+@@ -54,9 +62,12 @@ const option = computed(() => {
+       axisLine: { show: false }, axisTick: { show: false },
+     },
+     series: [
++      // 透明“辅助柱”把每根贡献柱推到累计位置，是实现瀑布错位的关键
+       { name: '辅助', type: 'bar', stack: 'shap', silent: true, barWidth: 18, itemStyle: { color: 'transparent' }, emphasis: { disabled: true }, data: rows.map((row) => Math.min(row.before, row.after)) },
++      // 正向贡献（推高流失）向右生长，负向贡献（降低流失）取绝对值后向左堆叠
+       { name: '推高流失风险', type: 'bar', stack: 'shap', barWidth: 18, itemStyle: { color: colors.positive, borderRadius: [2, 2, 2, 2] }, data: rows.map((row) => row.shap_value > 0 ? row.shap_value : null) },
+       { name: '降低流失风险', type: 'bar', stack: 'shap', barWidth: 18, itemStyle: { color: colors.negative, borderRadius: [2, 2, 2, 2] }, data: rows.map((row) => row.shap_value < 0 ? Math.abs(row.shap_value) : null) },
++      // 虚线连接相邻两行的累计位置，体现“逐项累加”的瀑布关系
+       {
+         type: 'custom', silent: true, data: rows.slice(0, -1).map((row, index) => [row.after, index]),
+         renderItem: (params, api) => {
+@@ -65,6 +76,7 @@ const option = computed(() => {
+           return { type: 'line', shape: { x1: start[0], y1: start[1], x2: end[0], y2: end[1] }, style: { stroke: '#b7c2cc', lineWidth: 1, lineDash: [3, 3] } }
+         },
+       },
++      // 右侧固定位置标注每个特征的具体贡献数值
+       {
+         type: 'custom', silent: true, data: rows.map((row, index) => [labelX, index, row.shap_value]),
+         renderItem: (params, api) => {
+diff --git a/frontend/src/layouts/AppShell.vue b/frontend/src/layouts/AppShell.vue
+index 38c14d3..d0cabcb 100644
+--- a/frontend/src/layouts/AppShell.vue
++++ b/frontend/src/layouts/AppShell.vue
+@@ -1,4 +1,6 @@
+ <script setup>
++// 全局布局壳：左侧导航 + 顶部状态栏 + 内容区（router-view），
++// 同时负责健康检查轮询、登录态失效跳转、修改密码与退出登录。
+ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+ import { useRoute, useRouter } from 'vue-router'
+ import { ElMessage } from 'element-plus'
+@@ -13,7 +15,9 @@ const route = useRoute()
+ const router = useRouter()
+ const { state, logout } = useAuth()
+ const mobileOpen = ref(false)
++// 健康状态：status 为 ok/degraded，model_available 决定顶栏是否显示“模型已就绪”
+ const health = ref({ status: 'degraded', model_available: false, model_version: null })
++// 导航项与路由一一对应，icon 使用 Element Plus 图标组件
+ const navItems = [
+   { path: '/dashboard', label: '风险总览', icon: DataAnalysis },
+   { path: '/customers', label: '重点客户', icon: UserFilled },
+@@ -25,6 +29,7 @@ const navItems = [
+ const pageTitle = computed(() => route.meta.title || '工作台')
+ let timer
+ 
++// 拉取 /api/health：失败时整体降级为 degraded，不打断页面使用
+ async function loadHealth() {
+   try { health.value = await authApi.health() } catch { health.value = { status: 'degraded' } }
+ }
+@@ -34,6 +39,7 @@ function handleLogout() {
+   router.replace('/login')
+ }
+ 
++// 任意接口返回 401 时由 http.js 广播，这里统一清会话并带 redirect 回登录页
+ function handleUnauthorized() {
+   logout()
+   if (route.path !== '/login') router.replace({ path: '/login', query: { redirect: route.fullPath, expired: '1' } })
+@@ -53,6 +59,7 @@ function openPasswordDialog() {
+   passwordOpen.value = true
+ }
+ 
++// 修改密码：前端先做非空、长度、一致性与“新旧不同”校验，再提交后端
+ async function submitPassword() {
+   if (passwordSaving.value) return
+   const { current, next, confirm } = passwordForm.value
+@@ -74,8 +81,10 @@ async function submitPassword() {
+ 
+ onMounted(() => {
+   loadHealth()
++  // 每 60 秒刷新一次健康状态，模型训练上线后顶栏可自动变为“已就绪”
+   timer = window.setInterval(loadHealth, 60000)
+   window.addEventListener('auth:unauthorized', handleUnauthorized)
++  // 模型切换/训练完成后由页面广播 model:updated，立即刷新健康状态
+   window.addEventListener('model:updated', loadHealth)
+ })
+ onBeforeUnmount(() => {
+diff --git a/frontend/src/main.js b/frontend/src/main.js
+index 0f54575..4dfb38e 100644
+--- a/frontend/src/main.js
++++ b/frontend/src/main.js
+@@ -1,3 +1,5 @@
++// 前端入口：注册路由与 Element Plus（中文语言包），挂载根组件。
++// Element Plus 全量引入并统一设置 zh-cn，保证分页、日期等内置文案为中文。
+ import { createApp } from 'vue'
+ import ElementPlus from 'element-plus'
+ import zhCn from 'element-plus/es/locale/lang/zh-cn'
+diff --git a/frontend/src/router/index.js b/frontend/src/router/index.js
+index 9d86053..862348c 100644
+--- a/frontend/src/router/index.js
++++ b/frontend/src/router/index.js
+@@ -1,8 +1,12 @@
++// 路由表与全局守卫。
++// 业务页面全部懒加载，首屏只加载登录页或当前页面的代码块；
++// 未登录访问任意业务页会被重定向到登录页，并携带 redirect 以便登录后跳回。
+ import { createRouter, createWebHistory } from 'vue-router'
+ import { useAuth } from '../stores/auth'
+ 
+ const routes = [
+   { path: '/login', name: 'login', component: () => import('../views/LoginView.vue'), meta: { title: '登录' } },
++  // AppShell 为带侧边栏/顶栏的布局壳，六个业务页面作为其子路由渲染在内容区
+   {
+     path: '/',
+     component: () => import('../layouts/AppShell.vue'),
+@@ -16,6 +20,7 @@ const routes = [
+       { path: 'system', name: 'system', component: () => import('../views/SystemInfoView.vue'), meta: { title: '系统信息' } },
+     ],
+   },
++  // 未知路径统一回到总览页
+   { path: '/:pathMatch(.*)*', redirect: '/dashboard' },
+ ]
+ 
+@@ -27,10 +32,13 @@ const router = createRouter({
+ 
+ router.beforeEach((to) => {
+   const { isAuthenticated } = useAuth()
++  // 未登录访问业务页：带上原目标路径去登录
+   if (to.path !== '/login' && !isAuthenticated.value) {
+     return { path: '/login', query: { redirect: to.fullPath } }
+   }
++  // 已登录再访问登录页：直接进入工作台
+   if (to.path === '/login' && isAuthenticated.value) return '/dashboard'
++  // 路由 meta.title 作为浏览器标题后缀
+   document.title = `${to.meta.title || '工作台'} · 客户流失智能运营平台`
+   return true
+ })
+diff --git a/frontend/src/stores/auth.js b/frontend/src/stores/auth.js
+index 1cfcd2b..01bdcca 100644
+--- a/frontend/src/stores/auth.js
++++ b/frontend/src/stores/auth.js
+@@ -1,6 +1,9 @@
++// 轻量会话状态：token 与用户信息保存在 localStorage，刷新页面后仍保持登录。
++// 所有页面通过 useAuth() 共享同一份 reactive state，不做额外状态管理库。
+ import { computed, reactive } from 'vue'
+ import { authApi } from '../api'
+ 
++/** 读取本地缓存的用户信息；JSON 损坏时按未登录处理。 */
+ function storedUser() {
+   try {
+     return JSON.parse(localStorage.getItem('churn_user') || 'null')
+@@ -15,9 +18,12 @@ const state = reactive({
+ })
+ 
+ export function useAuth() {
++  /** 是否已登录（仅以 token 是否存在判断，失效由接口 401 兜底）。 */
+   const isAuthenticated = computed(() => Boolean(state.token))
++  /** 是否管理员：控制训练、切换版本、替换数据等按钮的显隐。 */
+   const isAdmin = computed(() => state.user?.role === 'admin')
+ 
++  /** 登录/注册成功后写入会话并持久化到 localStorage。 */
+   function applySession(data) {
+     state.token = data.access_token
+     state.user = { username: data.username, role: data.role }
+@@ -33,6 +39,7 @@ export function useAuth() {
+     applySession(await authApi.register(credentials))
+   }
+ 
++  /** 退出登录：清空内存状态与本地存储。 */
+   function logout() {
+     state.token = ''
+     state.user = null
+diff --git a/frontend/src/utils/chartTheme.js b/frontend/src/utils/chartTheme.js
+index f54cfb1..495cb5f 100644
+--- a/frontend/src/utils/chartTheme.js
++++ b/frontend/src/utils/chartTheme.js
+@@ -1,9 +1,14 @@
++// ECharts 统一视觉主题：字体、风险配色、轴线与提示框样式。
++// 各页面通过 registerChurnTheme 注册一次后，EChart.vue 以 'churn' 主题初始化图表，
++// 避免每个图重复配置颜色与字号。
+ const FONT_FAMILY = '"Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, -apple-system, sans-serif'
+ 
+ export const CHART_THEME = 'churn'
+ 
++// 风险等级配色：低风险灰蓝、中风险琥珀、高风险红，与全站标签颜色一致
+ export const LEVEL_COLORS = Object.freeze({ low: '#8ba5b7', medium: '#d49b3e', high: '#d94b4b' })
+ 
++// 业务语义配色：primary=主模型，baseline=逻辑回归基线，positive=推高流失，negative=降低流失
+ export const SERIES_COLORS = Object.freeze({
+   primary: '#2563c7',
+   baseline: '#9a6eaa',
+@@ -20,6 +25,7 @@ export const AXIS_COLORS = Object.freeze({
+   name: '#657786',
+ })
+ 
++/** 向 ECharts 注册名为 churn 的主题（重复调用会覆盖同名主题，无副作用）。 */
+ export function registerChurnTheme(echarts) {
+   echarts.registerTheme(CHART_THEME, {
+     color: ['#2563c7', '#d49b3e', '#d94b4b', '#477dbb', '#9a6eaa', '#5c8f7f', '#8ba5b7'],
+diff --git a/frontend/src/utils/format.js b/frontend/src/utils/format.js
+index f59cd3c..fa4c9ac 100644
+--- a/frontend/src/utils/format.js
++++ b/frontend/src/utils/format.js
+@@ -1,18 +1,27 @@
++// 展示格式化工具：风险分级、百分比/数字/日期格式化与缺失值占位。
++
++/**
++ * 按概率归档风险等级。
++ * 阈值 0.7 / 0.4 必须与后端 backend/ml/risk.py 及训练元数据 risk_thresholds 保持一致。
++ */
+ export function riskLevel(probability) {
+   if (probability >= 0.7) return '高风险'
+   if (probability >= 0.4) return '中风险'
+   return '低风险'
+ }
+ 
++/** 风险等级 → Element Plus 标签类型（danger/warning/success）。 */
+ export function riskTagType(level) {
+   return { 高风险: 'danger', 中风险: 'warning', 低风险: 'success' }[level] || 'info'
+ }
+ 
++/** 小数转百分比字符串，空值与 NaN 统一显示为“—”。 */
+ export function formatPercent(value, digits = 1) {
+   if (value === null || value === undefined || Number.isNaN(Number(value))) return '—'
+   return `${(Number(value) * 100).toFixed(digits)}%`
+ }
+ 
++/** 数字千分位格式化，空值与 NaN 统一显示为“—”。 */
+ export function formatNumber(value, digits = 0) {
+   if (value === null || value === undefined || Number.isNaN(Number(value))) return '—'
+   return Number(value).toLocaleString('zh-CN', {
+@@ -21,10 +30,12 @@ export function formatNumber(value, digits = 0) {
+   })
+ }
+ 
++/** 去掉暂存文件名前的 20 位时间戳前缀，还原用户看到的原始文件名。 */
+ export function displaySourceName(savedName) {
+   return savedName?.replace(/^\d{20}_/, '') || 'train.csv'
+ }
+ 
++/** ISO 时间字符串 → 本地化日期时间；非法值原样返回。 */
+ export function formatDate(value) {
+   if (!value) return '—'
+   const date = new Date(value)
+@@ -35,6 +46,7 @@ export function formatDate(value) {
+   })
+ }
+ 
++/** 特征取值展示：缺失显示“缺失”，数值按量级保留 0–2 位小数。 */
+ export function featureValue(value) {
+   if (value === null || value === undefined || value === '') return '缺失'
+   return typeof value === 'number' ? formatNumber(value, Math.abs(value) < 10 ? 2 : 0) : String(value)
+diff --git a/frontend/src/utils/priorityFlow.js b/frontend/src/utils/priorityFlow.js
+index cd130d4..f725728 100644
+--- a/frontend/src/utils/priorityFlow.js
++++ b/frontend/src/utils/priorityFlow.js
+@@ -1,3 +1,11 @@
++// 总览页“高风险客户”滚动列表的工具函数。
++// 列表行高固定 48px；数据超过可视行数时把列表复制一份首尾衔接，实现无缝循环滚动，
++// 同时只渲染可视窗口附近的行（虚拟滚动），避免上百行 DOM 拖慢页面。
++
++/**
++ * 预处理列表：按流失概率降序，判断是否需要循环滚动。
++ * 返回 {items, shouldFlow, sequences}，其中 sequences 为渲染用的数据序列。
++ */
+ export function buildPriorityFlow(customers, visibleRows = 6) {
+   const items = [...customers].sort((a, b) => b.probability - a.probability)
+   const shouldFlow = items.length > visibleRows
+@@ -8,6 +16,12 @@ export function buildPriorityFlow(customers, visibleRows = 6) {
+   }
+ }
+ 
++/**
++ * 计算当前滚动位置需要渲染的行。
++ * 参数：items（升序客户列表）、scrollTop（容器滚动距离）、visibleRows（可视行数）、overscan（上下预渲染行数）。
++ * 索引对 items.length 取模，使第二份副本继续使用同一批数据，实现循环。
++ * 返回 {rows: [{customer, index, offset}], totalHeight}，offset 用于 absolute 定位。
++ */
+ export function buildPriorityWindow(items, scrollTop, visibleRows = 6, overscan = 2) {
+   const rowHeight = 48
+   const rowCount = items.length > visibleRows ? items.length * 2 : items.length
+@@ -20,10 +34,19 @@ export function buildPriorityWindow(items, scrollTop, visibleRows = 6, overscan
+   return { rows, totalHeight: rowCount * rowHeight }
+ }
+ 
++/**
++ * 区分“自动滚动写入的位置”和“用户手动滚动的位置”。
++ * 若实际 scrollTop 与上次写入值差异明显，说明用户接管了滚动，应改用实际值，
++ * 避免自动动画把用户的手动滚动立即拉回。
++ */
+ export function resolvePriorityScrollTop(preciseScrollTop, appliedScrollTop, actualScrollTop) {
+   return Math.abs(actualScrollTop - appliedScrollTop) > 0.01 ? actualScrollTop : preciseScrollTop
+ }
+ 
++/**
++ * 根据帧间隔推进自动滚动位置，走完一份序列后取模回到起点，形成无限循环。
++ * durationMs 默认 28 秒滚完一份，elapsedMs 由 requestAnimationFrame 提供（上限 64ms 防跳变）。
++ */
+ export function nextPriorityScrollTop(scrollTop, sequenceHeight, elapsedMs, durationMs = 28000) {
+   if (sequenceHeight <= 0 || elapsedMs <= 0) return scrollTop
+   const next = scrollTop + sequenceHeight * (elapsedMs / durationMs)
+diff --git a/frontend/src/utils/swarmColor.js b/frontend/src/utils/swarmColor.js
+index 0bcfad7..4e4981d 100644
+--- a/frontend/src/utils/swarmColor.js
++++ b/frontend/src/utils/swarmColor.js
+@@ -1,3 +1,6 @@
++// 蜂群图着色：把特征原始取值映射到 0–1 的 colorValue，交给 ECharts visualMap 上色。
++
++/** 线性插值分位数（与 numpy.percentile 的线性插值口径一致）。 */
+ function quantile(sortedValues, probability) {
+   const position = (sortedValues.length - 1) * probability
+   const lower = Math.floor(position)
+@@ -6,6 +9,12 @@ function quantile(sortedValues, probability) {
+   return sortedValues[lower] + (sortedValues[upper] - sortedValues[lower]) * (position - lower)
+ }
+ 
++/**
++ * 为每个样本点补充 colorValue。
++ * 按特征分组，用 5% 与 95% 分位数作为色阶端点再截断归一化，
++ * 这样极端值不会把大多数点压成同一颜色；分位数相同（近似常量）时统一取中间色。
++ * 输入/输出均为 [{feature, value, shap_value}]，输出额外带 colorValue ∈ [0,1]。
++ */
+ export function normalizeSwarmColors(items) {
+   const groups = new Map()
+   for (const item of items) {
+diff --git a/frontend/src/views/CustomersView.vue b/frontend/src/views/CustomersView.vue
+index 4710e53..984d43c 100644
+--- a/frontend/src/views/CustomersView.vue
++++ b/frontend/src/views/CustomersView.vue
+@@ -1,4 +1,6 @@
+ <script setup>
++// 重点客户页：按风险等级、区域、最低月费、客户 ID 组合筛选当前预测范围内的客户，
++// 结果按流失概率降序分页展示，可点击某行查看 SHAP 归因。
+ import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+ import { useRoute } from 'vue-router'
+ import { Refresh, Search } from '@element-plus/icons-vue'
+@@ -13,27 +15,32 @@ const route = useRoute()
+ const loading = ref(false)
+ const error = ref('')
+ const result = ref({ items: [], total: 0, distribution: {}, regions: [] })
++// 筛选条件直接对应后端 /api/analysis/risk 的查询参数
+ const filters = reactive({ risk_level: '', region: '', min_fee: null, customer_id: '', page: 1, page_size: 20 })
+ const drawerOpen = ref(false)
+ const selectedCustomer = ref('')
+ 
++// 加载列表：过滤掉空值参数，避免把 "" / null 传给后端导致类型错误
+ async function load() {
+   loading.value = true
+   error.value = ''
+   const params = Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== '' && value !== null && value !== undefined))
+   try { result.value = await analysisApi.risk(params) } catch (err) { error.value = getErrorMessage(err) } finally { loading.value = false }
+ }
++// 应用筛选时回到第一页，避免停留在超出结果范围的页码
+ function applyFilters() { filters.page = 1; load() }
+ function resetFilters() { Object.assign(filters, { risk_level: '', region: '', min_fee: null, customer_id: '', page: 1, page_size: 20 }); load() }
+ function openShap(row) { selectedCustomer.value = row.customer_id; drawerOpen.value = true }
+ 
+ onMounted(() => {
++  // 支持从总览页“全部客户”跳转时带 customer_id，直接定位并打开归因抽屉
+   if (route.query.customer_id) {
+     filters.customer_id = String(route.query.customer_id)
+     selectedCustomer.value = filters.customer_id
+     drawerOpen.value = true
+   }
+   load()
++  // 新的批量/单客户预测完成后自动刷新名单
+   window.addEventListener('prediction:updated', load)
+ })
+ onBeforeUnmount(() => window.removeEventListener('prediction:updated', load))
+diff --git a/frontend/src/views/DashboardView.vue b/frontend/src/views/DashboardView.vue
+index df533b7..febe8ea 100644
+--- a/frontend/src/views/DashboardView.vue
++++ b/frontend/src/views/DashboardView.vue
+@@ -1,4 +1,6 @@
+ <script setup>
++// 风险总览页：展示当前预测批次的 KPI、风险结构、概率直方图、区域高风险率、
++// 费用-概率散点与高风险客户滚动名单，并可从名单直接打开单客户 SHAP 归因抽屉。
+ import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
+ import { Refresh, Right } from '@element-plus/icons-vue'
+ import { analysisApi, predictApi } from '../api'
+@@ -12,20 +14,24 @@ import ShapDrawer from '../components/ShapDrawer.vue'
+ const loading = ref(false)
+ const error = ref('')
+ const data = ref(null)
++// 批次列表用于右上角切换“查看哪个批次的预测结果”，空字符串代表默认取最新批次
+ const batches = ref([])
+ const selectedBatch = ref('')
+ const drawerOpen = ref(false)
+ const selectedCustomer = ref('')
++// 高风险名单使用虚拟滚动 + 自动循环滚动，这里保存视口与滚动位置
+ const priorityViewport = ref(null)
+ const priorityVisibleScrollTop = ref(0)
+ const priorityFlow = computed(() => buildPriorityFlow(data.value?.high_risk_customers || [], 6))
+ const priorityWindow = computed(() => buildPriorityWindow(priorityFlow.value.items, priorityVisibleScrollTop.value, 6))
++// 风险摘要中“高风险率最高区域”：按 high_rate 取最大
+ const topRegion = computed(() => {
+   const items = [...(data.value?.regions || [])]
+   if (!items.length) return null
+   return items.sort((a, b) => b.high_rate - a.high_rate)[0]
+ })
+ 
++// 加载总览数据；selectedBatch 为空时不传参数，后端自动选择最新批次
+ async function load() {
+   loading.value = true
+   error.value = ''
+@@ -34,6 +40,7 @@ async function load() {
+ async function loadBatches() {
+   try { batches.value = await predictApi.batches() } catch { batches.value = [] }
+ }
++// 打开右侧抽屉查看单客户归因
+ function openShap(row) { selectedCustomer.value = row.customer_id; drawerOpen.value = true }
+ 
+ const priorityMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+@@ -41,6 +48,7 @@ let priorityFrame = 0
+ let previousTimestamp = 0
+ let priorityScrollPosition = 0
+ let appliedPriorityScrollTop = 0
++// 同步用户手动滚动：区分程序写入的滚动值，避免自动动画与手动滚动互相打架
+ function syncPriorityScroll() {
+   const viewport = priorityViewport.value
+   if (!viewport) return
+@@ -48,11 +56,13 @@ function syncPriorityScroll() {
+   appliedPriorityScrollTop = viewport.scrollTop
+   priorityVisibleScrollTop.value = viewport.scrollTop
+ }
++// 逐帧驱动自动滚动：鼠标悬停或键盘聚焦时暂停，系统开启减少动效时不滚动
+ function animatePriority(timestamp) {
+   const viewport = priorityViewport.value
+   const paused = viewport?.matches(':hover') || viewport?.matches(':focus-within')
+   syncPriorityScroll()
+   if (viewport && priorityFlow.value.shouldFlow && !priorityMotion.matches && !paused) {
++    // 限制单帧间隔 ≤64ms，页面切回前台时不会突然跳跃一大段
+     const elapsed = previousTimestamp ? Math.min(timestamp - previousTimestamp, 64) : 0
+     const sequenceHeight = priorityFlow.value.items.length * 48
+     const duration = priorityFlow.value.items.length * 3500
+@@ -64,6 +74,7 @@ function animatePriority(timestamp) {
+   previousTimestamp = timestamp
+   priorityFrame = requestAnimationFrame(animatePriority)
+ }
++// 预测完成事件：刷新批次列表；若当前是“最新批次”视图则一并刷新总览
+ function refreshAfterPrediction() {
+   loadBatches()
+   if (!selectedBatch.value) load()
+@@ -71,10 +82,12 @@ function refreshAfterPrediction() {
+ onMounted(() => {
+   load()
+   loadBatches()
++  // 模型/数据/预测三类更新事件都会触发刷新，保持页面与后台状态一致
+   window.addEventListener('model:updated', load)
+   window.addEventListener('data:updated', load)
+   window.addEventListener('prediction:updated', refreshAfterPrediction)
+ })
++// keep-alive 缓存页面：激活时重启滚动动画，离开时停止以节省性能
+ onActivated(() => {
+   previousTimestamp = 0
+   priorityFrame = requestAnimationFrame(animatePriority)
+@@ -87,12 +100,14 @@ onBeforeUnmount(() => {
+   window.removeEventListener('prediction:updated', refreshAfterPrediction)
+ })
+ 
++// 风险结构环形图：中心显示预测客户总数，数据为低/中/高风险三类计数
+ const riskOption = computed(() => ({
+   color: ['#8ba5b7', '#d49b3e', '#d94b4b'],
+   tooltip: { trigger: 'item', formatter: '{b}<br/>{c} 人 · {d}%' },
+   legend: { bottom: 0, icon: 'circle', itemWidth: 8, itemHeight: 8, textStyle: { color: '#657786', fontSize: 11 } },
+   series: [{ type: 'pie', radius: ['52%', '72%'], center: ['50%', '43%'], avoidLabelOverlap: true, itemStyle: { borderColor: '#fffefb', borderWidth: 3 }, label: { show: true, position: 'center', formatter: () => `${formatNumber(data.value?.kpis.predicted_customers)}\n预测客户`, color: '#102a43', fontSize: 18, lineHeight: 27, fontWeight: 600 }, emphasis: { label: { show: true } }, data: data.value?.risk_distribution || [] }],
+ }))
++// 概率直方图：后端已按 0.1 分十档统计好计数，这里直接作为类目轴数据
+ const histogramOption = computed(() => ({
+   grid: { left: 46, right: 20, top: 22, bottom: 38 },
+   tooltip: { trigger: 'axis', formatter: (params) => `流失概率 ${params[0].name}<br/>客户数：${formatNumber(params[0].value)}` },
+@@ -100,6 +115,7 @@ const histogramOption = computed(() => ({
+   yAxis: { type: 'value', minInterval: 1, axisLabel: { color: '#66757f', fontSize: 10 }, splitLine: { lineStyle: { color: '#edf0f2' } } },
+   series: [{ type: 'bar', data: data.value?.probability_distribution.map((item) => item.count) || [], barMaxWidth: 32, itemStyle: { color: '#477dbb', borderRadius: [3, 3, 0, 0] } }],
+ }))
++// 区域高风险率横向条形图：按高风险率升序排列，使最高的区域显示在顶部
+ const regionOption = computed(() => {
+   const items = [...(data.value?.regions || [])].sort((a, b) => a.high_rate - b.high_rate)
+   return {
+@@ -110,6 +126,7 @@ const regionOption = computed(() => {
+     series: [{ type: 'bar', data: items.map((item) => item.high_rate), barMaxWidth: 17, itemStyle: { color: '#d94b4b', borderRadius: [0, 3, 3, 0] }, label: { show: true, position: 'right', color: '#7b5555', fontSize: 10, formatter: ({ value }) => formatPercent(value) } }],
+   }
+ })
++// 费用-概率散点图：按风险等级拆成三个系列，便于观察高费用客户是否集中在中高风险
+ const scatterOption = computed(() => {
+   const groups = ['低风险', '中风险', '高风险']
+   const colors = { 低风险: '#6c94bd', 中风险: '#d49b3e', 高风险: '#d94b4b' }
+diff --git a/frontend/src/views/DataModelView.vue b/frontend/src/views/DataModelView.vue
+index 25b0b01..11ba138 100644
+--- a/frontend/src/views/DataModelView.vue
++++ b/frontend/src/views/DataModelView.vue
+@@ -1,4 +1,8 @@
+ <script setup>
++// 数据与模型页（两个标签页）：
++// - 数据资产：训练/预测数据规模、标签分布、EDA、字段级质量与 PSI 漂移、数据版本与两阶段上传；
++// - 模型评估与版本：候选模型训练、核心指标对比、ROC/PR/阈值曲线、混淆矩阵、交叉验证、
++//   解释性评估、参数敏感性、Lasso 特征筛选，以及模型版本切换与删除（管理员操作）。
+ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+ import { ElMessage, ElMessageBox } from 'element-plus'
+ import { Refresh } from '@element-plus/icons-vue'
+@@ -9,6 +13,7 @@ import { useAuth } from '../stores/auth'
+ import PageHeader from '../components/PageHeader.vue'
+ import EChart from '../components/EChart.vue'
+ 
++// isAdmin 决定训练、切换版本、上传数据等按钮是否可见
+ const { isAdmin } = useAuth()
+ const activeTab = ref('data')
+ const overview = ref(null)
+@@ -21,6 +26,7 @@ const modelError = ref('')
+ const training = ref(false)
+ const activating = ref('')
+ const deleting = ref('')
++// candidate 为刚训练完成、尚未上线的候选模型结果，用于与当前上线模型对比
+ const candidate = ref(null)
+ const explainability = ref(null)
+ const explainLoading = ref(false)
+@@ -29,10 +35,12 @@ const thresholdLoading = ref(false)
+ const thresholdError = ref('')
+ const sensitivity = ref(null)
+ const sensitivityRunning = ref(false)
++// 敏感性实验进度：共 6 个树深档位
+ const sensitivityProgress = ref({ completed: 0, total: 6, current_depth: null })
+ const exportingReport = ref(false)
+ const featureSelection = ref(null)
+ const featureSelectionRunning = ref(false)
++// 特征筛选实验进度：2 个 Lasso 强度 + 1 个全特征基线
+ const featureSelectionProgress = ref({ completed: 0, total: 3, current_label: null })
+ const eda = ref(null)
+ const edaLoading = ref(false)
+@@ -42,10 +50,13 @@ const uploadFile = ref(null)
+ const uploadInput = ref(null)
+ const uploadLoading = ref(false)
+ const confirming = ref(false)
++// stagedUpload 为已校验通过、等待确认的暂存数据（确认前不替换生效数据）
+ const stagedUpload = ref(null)
+ const activatingData = ref('')
++// 质量报告可在训练集与预测集之间切换查看
+ const qualityDataset = ref('train')
+ let trainingTimer
++// 指标表格行定义：key 对应后端 metrics.xgboost / metrics.logistic_regression 中的字段
+ const metricRows = [
+   { key: 'auc', label: 'AUC', note: '越高越好' },
+   { key: 'pr_auc', label: 'PR-AUC', note: '越高越好' },
+@@ -56,6 +67,7 @@ const metricRows = [
+   { key: 'brier', label: 'Brier', note: '越低越好' },
+ ]
+ 
++// 并行加载数据概览与数据版本列表
+ async function loadOverview() {
+   dataLoading.value = true; dataError.value = ''
+   try {
+@@ -64,6 +76,7 @@ async function loadOverview() {
+     dataVersions.value = versionItems
+   } catch (err) { dataError.value = getErrorMessage(err) } finally { dataLoading.value = false }
+ }
++// EDA 失败属于次要信息，出错时置空即可，不阻塞整个数据资产页
+ async function loadEda() {
+   edaLoading.value = true
+   try {
+@@ -75,6 +88,7 @@ async function loadEda() {
+     edaLoading.value = false
+   }
+ }
++// 加载模型元数据与版本列表；阈值曲线依赖模型版本，随后单独加载
+ async function loadModel() {
+   modelLoading.value = true; modelError.value = ''
+   try {
+@@ -84,6 +98,7 @@ async function loadModel() {
+     loadThresholdCurve()
+   } catch (err) { modelError.value = getErrorMessage(err) } finally { modelLoading.value = false }
+ }
++// 阈值曲线由后端按（模型版本, 数据版本）缓存，切换版本后首次获取会重新计算
+ async function loadThresholdCurve() {
+   thresholdLoading.value = true; thresholdError.value = ''
+   try {
+@@ -108,6 +123,7 @@ async function loadSensitivity() {
+     sensitivity.value = null
+   }
+ }
++// 轮询敏感性实验：每 1.5 秒查询一次，成功后直接使用任务返回的结果
+ async function waitSensitivity(jobId) {
+   for (;;) {
+     const job = await modelApi.sensitivityStatus(jobId)
+@@ -141,6 +157,7 @@ async function loadFeatureSelection() {
+     featureSelection.value = null
+   }
+ }
++// 轮询特征筛选实验：与敏感性实验同一套“提交 + 轮询”模式
+ async function waitFeatureSelection(jobId) {
+   for (;;) {
+     const job = await modelApi.featureSelectionStatus(jobId)
+@@ -167,6 +184,7 @@ async function runFeatureSelectionExperiment() {
+     featureSelectionRunning.value = false
+   }
+ }
++// 导出 Markdown 评估摘要：blob → 临时下载链接 → 释放对象 URL
+ async function exportReport() {
+   exportingReport.value = true
+   try {
+@@ -186,6 +204,8 @@ async function exportReport() {
+     exportingReport.value = false
+   }
+ }
++// 训练轮询：queued/running 时每 0.8 秒继续查询，成功后写入 candidate 并刷新版本列表；
++// 注意不会自动上线，需用户点击“确认上线此候选模型”。
+ async function pollTraining(jobId) {
+   try {
+     const job = await modelApi.trainingStatus(jobId)
+@@ -206,6 +226,7 @@ async function pollTraining(jobId) {
+     ElMessage.error(getErrorMessage(err))
+   }
+ }
++// 开始训练：确认后提交任务，立即进入轮询
+ async function train() {
+   try { await ElMessageBox.confirm(`将使用当前训练数据“${trainingDataName.value}”训练候选模型，当前上线模型不受影响。是否继续？`, '训练候选模型', { confirmButtonText: '开始训练', cancelButtonText: '取消', type: 'info', customStyle: { width: '420px' } }) } catch { return }
+   training.value = true
+@@ -222,6 +243,7 @@ function selectUploadFile(event) {
+   uploadFile.value = event.target.files?.[0] || null
+   stagedUpload.value = null
+ }
++// 数据上传第一步：只做校验与暂存，返回清洗报告与预览，不替换生效数据
+ async function uploadData() {
+   if (!uploadFile.value) {
+     ElMessage.warning('请先选择 CSV 或 Excel 文件')
+@@ -233,6 +255,7 @@ async function uploadData() {
+     ElMessage.success('文件校验通过，请核对预览后确认替换')
+   } catch (err) { ElMessage.error(getErrorMessage(err)) } finally { uploadLoading.value = false }
+ }
++// 数据上传第二步：确认后生成数据版本、替换生效文件并广播 data:updated
+ async function confirmDataUpload() {
+   try { await ElMessageBox.confirm('确认后将替换当前活动数据，并保存可追溯的数据版本。是否继续？', '确认替换数据', { confirmButtonText: '确认替换', cancelButtonText: '取消', type: 'warning' }) } catch { return }
+   confirming.value = true
+@@ -246,6 +269,7 @@ async function confirmDataUpload() {
+     window.dispatchEvent(new CustomEvent('data:updated'))
+   } catch (err) { ElMessage.error(getErrorMessage(err)) } finally { confirming.value = false }
+ }
++// 恢复历史数据版本：仅替换该版本对应的 train.csv 或 test.csv
+ async function restoreDataVersion(row) {
+   const name = row.kind === 'train' ? '训练数据' : '预测数据'
+   try { await ElMessageBox.confirm(`将恢复${name}版本 ${row.version}，仅替换对应的 ${row.kind === 'train' ? 'train.csv' : 'test.csv'}，当前模型版本不受影响。`, '恢复数据版本', { confirmButtonText: '恢复', cancelButtonText: '取消', type: 'warning' }) } catch { return }
+@@ -257,6 +281,7 @@ async function restoreDataVersion(row) {
+     window.dispatchEvent(new CustomEvent('data:updated'))
+   } catch (err) { ElMessage.error(getErrorMessage(err)) } finally { activatingData.value = '' }
+ }
++// 切换上线模型：成功后刷新评估与解释性数据，并广播 model:updated 通知其他页面
+ async function activate(row) {
+   activating.value = row.version
+   try {
+@@ -268,6 +293,7 @@ async function activate(row) {
+     window.dispatchEvent(new CustomEvent('model:updated'))
+   } catch (err) { ElMessage.error(getErrorMessage(err)) } finally { activating.value = '' }
+ }
++// 删除模型版本：上线版本由后端拦截（409），历史预测结果不受影响
+ async function deleteVersion(row) {
+   try {
+     await ElMessageBox.confirm(`将永久删除模型 ${row.version}，已有预测结果不受影响。是否继续？`, '删除模型版本', {
+@@ -282,17 +308,21 @@ async function deleteVersion(row) {
+     await loadModel()
+   } catch (err) { ElMessage.error(getErrorMessage(err)) } finally { deleting.value = '' }
+ }
++// 页面挂载时并行拉取六个数据源；任一失败由各函数内部降级，不影响其他板块
+ onMounted(() => { loadOverview(); loadModel(); loadExplainability(); loadSensitivity(); loadEda(); loadFeatureSelection() })
+ onBeforeUnmount(() => window.clearTimeout(trainingTimer))
+ 
++// 预览表只展示前 10 列，避免 69 列原始字段把表格撑爆
+ const previewColumns = computed(() => overview.value?.preview?.length ? Object.keys(overview.value.preview[0]).slice(0, 10) : [])
+ const stagedColumns = computed(() => stagedUpload.value?.preview?.length ? Object.keys(stagedUpload.value.preview[0]).slice(0, 10) : [])
+ const qualityFields = computed(() => overview.value?.quality_report?.[qualityDataset.value]?.fields || [])
+ const qualityDrift = computed(() => overview.value?.quality_report?.drift || [])
++// 解释性评估按“低→高”固定顺序展示已有分组
+ const explainRiskGroups = computed(() => {
+   const groups = explainability.value?.risk_groups || {}
+   return ['低风险', '中风险', '高风险'].filter((level) => groups[level]).map((level) => ({ level, ...groups[level] }))
+ })
++// 敏感性折线：横轴最大树深，纵轴内部验证集 AUC
+ const sensitivityOption = computed(() => {
+   const items = sensitivity.value?.results || []
+   return {
+@@ -316,10 +346,12 @@ const sensitivityOption = computed(() => {
+     series: [{ type: 'line', smooth: true, symbolSize: 7, data: items.map((item) => item.auc), lineStyle: { width: 2.5, color: '#2563c7' }, itemStyle: { color: '#2563c7' }, areaStyle: { color: 'rgba(37,99,199,.08)' } }],
+   }
+ })
++// 当前选中的 EDA 特征明细（含相关系数、缺失率与分箱流失率）
+ const edaSelectedFeature = computed(() => {
+   const items = eda.value?.features || []
+   return items.find((item) => item.feature === edaFeature.value) || items[0] || null
+ })
++// EDA 相关性条形图：正相关红、负相关蓝，reverse 让第一名显示在最上方
+ const edaCorrelationOption = computed(() => {
+   const items = [...(eda.value?.features || [])].reverse()
+   return {
+@@ -337,6 +369,7 @@ const edaCorrelationOption = computed(() => {
+     series: [{ type: 'bar', barMaxWidth: 15, data: items.map((item) => ({ value: item.correlation, itemStyle: { color: item.correlation >= 0 ? '#d94b4b' : '#367bc5', borderRadius: [0, 3, 3, 0] } })) }],
+   }
+ })
++// 特征间相关矩阵热力图：为节省横向空间，坐标轴标签超长时截断加省略号
+ const edaHeatmapOption = computed(() => {
+   const matrix = eda.value?.correlation || { features: [], matrix: [] }
+   const names = matrix.features || []
+@@ -351,6 +384,7 @@ const edaHeatmapOption = computed(() => {
+     series: [{ type: 'heatmap', data: (matrix.matrix || []).flatMap((row, i) => row.map((value, j) => [j, i, value])), label: { show: false }, emphasis: { itemStyle: { shadowBlur: 6, shadowColor: 'rgba(0,0,0,.2)' } } }],
+   }
+ })
++// 分箱流失率：柱高为该特征的每段流失率，虚线为整体流失率基准
+ const edaBinOption = computed(() => {
+   const bins = edaSelectedFeature.value?.bins || []
+   const overall = eda.value?.churn_rate
+@@ -375,12 +409,14 @@ const edaBinOption = computed(() => {
+     }],
+   }
+ })
++// 训练数据来源文件名：根据当前生效数据版本查找其原始上传文件名
+ const trainingDataName = computed(() => {
+   const currentVersion = dataVersions.value.find(
+     (item) => item.version === overview.value?.data_version && item.kind === 'train',
+   )
+   return displaySourceName(currentVersion?.source_file)
+ })
++// 训练/预测数据规模对比：无预测数据时退化为只展示 train.csv 的单行条形图
+ const splitOption = computed(() => {
+   const hasTest = overview.value?.test_available
+   if (!hasTest) {
+@@ -400,6 +436,7 @@ const splitOption = computed(() => {
+     series: [{ type: 'bar', barWidth: 28, data: [{ value: overview.value?.train_rows || 0, itemStyle: { color: '#2f659f' } }, { value: overview.value?.test_rows || 0, itemStyle: { color: '#9aafbf' } }], itemStyle: { borderRadius: [0, 4, 4, 0] }, label: { show: true, position: 'right', color: '#536776', fontSize: 11, formatter: ({ value }) => `${formatNumber(value)} 行` } }],
+   }
+ })
++// 训练集标签分布：0=未流失，1=已流失
+ const labelOption = computed(() => {
+   const distribution = overview.value?.label_distribution || {}
+   return {
+@@ -409,6 +446,7 @@ const labelOption = computed(() => {
+     series: [{ type: 'pie', radius: ['48%', '70%'], center: ['50%', '42%'], itemStyle: { borderColor: '#fffefb', borderWidth: 3 }, label: { show: false }, data: [{ name: '未流失（0）', value: distribution['0'] || 0 }, { name: '已流失（1）', value: distribution['1'] || 0 }] }],
+   }
+ })
++// ROC / PR 曲线的公共构造函数：同时绘制 XGBoost 与逻辑回归，ROC 额外加一条随机基线
+ function curveOption(key, xName, yName, diagonal = false) {
+   const xgboost = metadata.value?.metrics?.xgboost?.[key] || []
+   const logistic = metadata.value?.metrics?.logistic_regression?.[key] || []
+@@ -428,6 +466,7 @@ function curveOption(key, xName, yName, diagonal = false) {
+ }
+ const rocOption = computed(() => curveOption('roc_curve', '假阳性率 FPR', '真正率 TPR', true))
+ const prOption = computed(() => curveOption('pr_curve', '召回率 Recall', '精确率 Precision'))
++// 阈值权衡曲线：三条线分别为召回率、精确率、F1，虚线标出当前生效阈值
+ const thresholdOption = computed(() => {
+   const points = thresholdCurve.value?.points || []
+   const selected = thresholdCurve.value?.selected?.threshold
+@@ -456,6 +495,7 @@ const thresholdOption = computed(() => {
+     ],
+   }
+ })
++// 交叉验证结果：只展示实际存在的模型，避免旧版本缺少某模型时报错
+ const cvModels = computed(() => {
+   const cv = metadata.value?.cross_validation || {}
+   return [
+diff --git a/frontend/src/views/FeatureAnalysisView.vue b/frontend/src/views/FeatureAnalysisView.vue
+index 43200fb..1fb7393 100644
+--- a/frontend/src/views/FeatureAnalysisView.vue
++++ b/frontend/src/views/FeatureAnalysisView.vue
+@@ -1,4 +1,6 @@
+ <script setup>
++// 特征分析页：基于当前上线模型的 SHAP 解释产物，展示
++// 全局特征重要性（平均 |SHAP|）、Top12 特征蜂群图与单特征依赖散点图。
+ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+ import { Refresh } from '@element-plus/icons-vue'
+ import { analysisApi } from '../api'
+@@ -15,10 +17,12 @@ const dependencyFeature = ref('')
+ const dependencyLoading = ref(false)
+ const dependencyError = ref('')
+ const data = ref({ global: [], swarm: [] })
++// 加载全局重要性与蜂群图数据；依赖图单独请求，互不阻塞
+ async function load() {
+   loading.value = true; error.value = ''
+   try { data.value = await analysisApi.features() } catch (err) { error.value = getErrorMessage(err) } finally { loading.value = false }
+ }
++// 加载指定特征（为空则后端默认取重要性第一名）的依赖数据
+ async function loadDependency(feature) {
+   dependencyLoading.value = true
+   dependencyError.value = ''
+@@ -32,6 +36,7 @@ async function loadDependency(feature) {
+     dependencyLoading.value = false
+   }
+ }
++// 模型切换后解释产物随之变化，需要同时刷新全局图与依赖图
+ function handleModelUpdated() {
+   load()
+   loadDependency()
+@@ -43,6 +48,7 @@ onMounted(() => {
+ })
+ onBeforeUnmount(() => window.removeEventListener('model:updated', handleModelUpdated))
+ 
++// 全局重要性条形图：后端按降序返回，这里 reverse 后配合类目轴从下往上绘制
+ const globalOption = computed(() => {
+   const items = [...(data.value.global || [])].reverse()
+   return {
+@@ -53,6 +59,8 @@ const globalOption = computed(() => {
+     series: [{ type: 'bar', data: items.map((item) => item.importance), barMaxWidth: 15, itemStyle: { color: '#477dbb', borderRadius: [0, 3, 3, 0] }, label: { show: true, position: 'right', color: '#657786', fontSize: 9, formatter: ({ value }) => formatNumber(value, 3) } }],
+   }
+ })
++// 蜂群图：横轴 SHAP（正负表示推高/降低），纵向用确定性的小幅抖动错开重叠点，
++// 颜色 = 该特征取值在其自身 5%–95% 分位区间内的相对位置（见 swarmColor.js）
+ const swarmOption = computed(() => {
+   const names = (data.value.global || []).slice(0, 12).map((item) => item.feature)
+   const swarm = (data.value.swarm || []).filter((item) => names.includes(item.feature))
+@@ -66,6 +74,7 @@ const swarmOption = computed(() => {
+     series: [{ type: 'scatter', data: points, symbolSize: 6, itemStyle: { opacity: .58 }, emphasis: { scale: 1.8, itemStyle: { opacity: 1 } }, markLine: { silent: true, symbol: 'none', lineStyle: { color: '#8b99a4', type: 'solid', width: 1 }, label: { show: false }, data: [{ xAxis: 0 }] } }],
+   }
+ })
++// 特征依赖图：过滤掉缺失取值，红点表示该样本此特征推高流失，蓝点表示降低
+ const dependencyOption = computed(() => {
+   const points = (dependency.value?.points || []).filter((item) => item.value !== null)
+   return {
+diff --git a/frontend/src/views/LoginView.vue b/frontend/src/views/LoginView.vue
+index b2073e0..a244a54 100644
+--- a/frontend/src/views/LoginView.vue
++++ b/frontend/src/views/LoginView.vue
+@@ -1,4 +1,5 @@
+ <script setup>
++// 登录/注册页：同一表单在两种模式间切换，登录成功按 redirect 参数跳回原页面。
+ import { onMounted, reactive, ref, watch } from 'vue'
+ import { useRoute, useRouter } from 'vue-router'
+ import { Lock, User } from '@element-plus/icons-vue'
+@@ -9,29 +10,36 @@ const REMEMBER_KEY = 'churn_remember_username'
+ const router = useRouter()
+ const route = useRoute()
+ const { login, register } = useAuth()
++// 记住用户名只保存用户名，不保存密码
+ const remembered = localStorage.getItem(REMEMBER_KEY) || ''
+ const mode = ref('login')
++// 演示环境预填默认管理员账号，方便答辩时直接登录
+ const form = reactive({ username: remembered || 'admin', password: 'admin123', confirm: '' })
+ const remember = ref(Boolean(remembered))
+ const loading = ref(false)
+ const error = ref('')
++// 从工作台因 401 跳回时会带 expired=1，提示登录已过期
+ const notice = ref(route.query.expired === '1' ? '登录已过期，请重新登录' : '')
+ const capsLock = ref(false)
+ const usernameRef = ref()
+ const passwordRef = ref()
+ 
++// 用户重新输入时清掉旧错误，避免提示滞留
+ watch(() => [form.username, form.password, form.confirm], () => {
+   if (error.value) error.value = ''
+ })
+ 
+ onMounted(() => {
++  // 桌面端自动聚焦：已填用户名则聚焦密码框
+   if (window.innerWidth > 760) (form.username ? passwordRef.value : usernameRef.value)?.focus()
+ })
+ 
++// 检测大写锁定并提示，减少密码输错
+ function checkCapsLock(event) {
+   capsLock.value = Boolean(event.getModifierState?.('CapsLock'))
+ }
+ 
++// 切换登录/注册模式：清空密码与错误，注册模式下不预填 admin
+ function switchMode(next) {
+   if (mode.value === next) return
+   mode.value = next
+@@ -47,6 +55,7 @@ function switchMode(next) {
+   }
+ }
+ 
++// 提交：先做前端校验（用户名、密码长度、两次一致），再调用登录或注册接口
+ async function submit() {
+   if (loading.value) return
+   error.value = ''
+@@ -76,9 +85,11 @@ async function submit() {
+       await register({ username, password: form.password })
+     } else {
+       await login({ username, password: form.password })
++      // 勾选“记住用户名”时持久化，否则清除
+       if (remember.value) localStorage.setItem(REMEMBER_KEY, username)
+       else localStorage.removeItem(REMEMBER_KEY)
+     }
++    // 只接受站内相对路径，防止 redirect 参数被用于跳转到外部站点
+     const redirect = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/') ? route.query.redirect : '/dashboard'
+     await router.replace(redirect)
+   } catch (err) {
+diff --git a/frontend/src/views/PredictionView.vue b/frontend/src/views/PredictionView.vue
+index 5d32dfe..2f7d5fb 100644
+--- a/frontend/src/views/PredictionView.vue
++++ b/frontend/src/views/PredictionView.vue
+@@ -1,4 +1,7 @@
+ <script setup>
++// 流失预测页：
++// - 单客户预测：载入演示客户或手工填写关键字段，提交后展示概率、SHAP 瀑布图与挽留建议；
++// - 批量预测：上传 CSV/Excel → 后台任务 → 轮询进度 → 展示本批次风险分布 → 历史批次导出/删除。
+ import { computed, onMounted, ref } from 'vue'
+ import { Download, Refresh, UploadFilled } from '@element-plus/icons-vue'
+ import { ElMessage, ElMessageBox } from 'element-plus'
+@@ -13,9 +16,11 @@ import EChart from '../components/EChart.vue'
+ const activeTab = ref('single')
+ const sampleLoading = ref(false)
+ const predicting = ref(false)
++// record 保存完整原始字段（含未在表单展示的字段），保证提交给模型的记录与演示样本一致
+ const record = ref({})
+ const result = ref(null)
+ const predictionError = ref('')
++// 表单只展示 14 个关键字段，其余字段仍随 record 一起提交
+ const keyFields = [
+   { key: '客户ID', label: '客户 ID', type: 'text' },
+   { key: '地理区域', label: '地理区域' },
+@@ -33,6 +38,7 @@ const keyFields = [
+   { key: '过去三个月的平均每月使用分钟数', label: '近三月月均使用分钟' },
+ ]
+ 
++// 载入后端提供的演示客户（预测数据首行），并清空上一次预测结果
+ async function loadSample() {
+   sampleLoading.value = true
+   predictionError.value = ''
+@@ -42,6 +48,7 @@ async function loadSample() {
+     result.value = null
+   } catch (err) { predictionError.value = getErrorMessage(err) } finally { sampleLoading.value = false }
+ }
++// 任一字段被修改后旧结果即失效，避免用户误读与当前输入不符的归因
+ function invalidateResult() { result.value = null; predictionError.value = '' }
+ async function submitPrediction() {
+   if (!Object.keys(record.value).length) { predictionError.value = '请先载入客户样本'; return }
+@@ -53,6 +60,7 @@ async function submitPrediction() {
+   } catch (err) { predictionError.value = getErrorMessage(err) } finally { predicting.value = false }
+ }
+ 
++// 批量预测相关状态：所选文件、任务进度与历史批次
+ const fileList = ref([])
+ const selectedFile = ref(null)
+ const uploading = ref(false)
+@@ -66,6 +74,7 @@ const batchProgress = ref(0)
+ const batchProcessed = ref(0)
+ const batchTotal = ref(0)
+ 
++// 上传前先按扩展名校验，避免把不支持的文件提交到后端
+ function handleFile(uploadFile) {
+   const extension = uploadFile.name.split('.').pop()?.toLowerCase()
+   if (!['csv', 'xlsx', 'xls'].includes(extension)) {
+@@ -79,6 +88,7 @@ function handleFile(uploadFile) {
+   batchError.value = ''
+ }
+ function removeFile() { selectedFile.value = null; batchResult.value = null }
++// 轮询批量任务：每秒查询一次，成功则展示批次统计并广播 prediction:updated，失败则抛错
+ async function waitBatch(jobId) {
+   for (;;) {
+     const job = await predictApi.batchStatus(jobId)
+@@ -96,6 +106,7 @@ async function waitBatch(jobId) {
+     await new Promise((resolve) => window.setTimeout(resolve, 1000))
+   }
+ }
++// 提交批量文件并等待任务结束（后端异步执行，前端只负责轮询）
+ async function uploadBatch() {
+   if (!selectedFile.value) { batchError.value = '请先选择待预测文件'; return }
+   uploading.value = true
+@@ -113,6 +124,7 @@ async function loadBatches() {
+   historyLoading.value = true
+   try { batches.value = await predictApi.batches() } catch (err) { ElMessage.error(getErrorMessage(err)) } finally { historyLoading.value = false }
+ }
++// 下载批次 CSV：后端返回 blob，这里创建临时链接触发浏览器保存并及时释放内存
+ async function downloadBatch(row) {
+   downloading.value = row.batch_id
+   try {
+@@ -127,6 +139,7 @@ async function downloadBatch(row) {
+     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+   } catch (err) { ElMessage.error(getErrorMessage(err)) } finally { downloading.value = '' }
+ }
++// 选择历史批次：仅用列表行数据回填右侧统计卡，不重新读取明细
+ async function selectBatch(row) {
+   batchResult.value = {
+     batch_id: row.batch_id,
+@@ -140,6 +153,7 @@ async function selectBatch(row) {
+   }
+   ElMessage.success(`已载入历史批次 ${row.filename}`)
+ }
++// 删除批次：二次确认后调用接口，并广播 prediction:updated 让总览/名单页刷新
+ async function deleteBatch(row) {
+   try {
+     await ElMessageBox.confirm(`确认删除批次 ${row.batch_id}？该批次全部 ${row.total} 条预测结果将被永久移除。`, '删除批次', { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' })
+@@ -153,6 +167,7 @@ async function deleteBatch(row) {
+     window.dispatchEvent(new CustomEvent('prediction:updated'))
+   } catch (err) { ElMessage.error(getErrorMessage(err)) } finally { deleting.value = '' }
+ }
++// 批次风险分布环形图：直接使用批次汇总的低/中/高风险计数
+ const batchOption = computed(() => ({
+   color: ['#8ba5b7', '#d49b3e', '#d94b4b'],
+   tooltip: { trigger: 'item', formatter: '{b}<br/>{c} 人 · {d}%' },
+diff --git a/frontend/src/views/SystemInfoView.vue b/frontend/src/views/SystemInfoView.vue
+index 6dd9ab2..3b14008 100644
+--- a/frontend/src/views/SystemInfoView.vue
++++ b/frontend/src/views/SystemInfoView.vue
+@@ -1,4 +1,6 @@
+ <script setup>
++// 系统信息页：展示运行环境、当前模型与数据版本、依赖版本和功能模块清单。
++// 数据全部来自 /api/system/info，页面本身不做额外计算。
+ import { onMounted, ref } from 'vue'
+ import { Refresh } from '@element-plus/icons-vue'
+ import { systemApi } from '../api'
